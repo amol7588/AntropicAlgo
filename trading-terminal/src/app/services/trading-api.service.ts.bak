@@ -1,0 +1,230 @@
+import { Injectable } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { Observable, Subject, timer } from 'rxjs';
+import { switchMap, takeUntil } from 'rxjs/operators';
+import { environment } from '../../environments/environment';
+
+export interface LiveStatus {
+    is_live: boolean;
+    status_message: string;
+    monitor_start_time: string;
+    last_update: string;
+    process_logs: string[];
+    live_positions: any[];
+    order_history: any[];
+    current_signal: any | null;
+    daily_realized_pnl: number;
+    live_spot_price: number;
+    signal_history: any[];
+    is_daily_halted: boolean;
+    is_day_done: boolean;
+}
+
+export interface StartSessionPayload {
+    // ── Strategy ──────────────────────────────────────
+    symbol: string;
+    resolution: string;
+    quantity: number;
+    delta: number;
+    target: number;
+    stop_loss: number;
+    avg_trigger: number;
+    avg_sl: number;
+    strike_offset: number;
+    start_time: string;
+    end_time: string;
+    enable_averaging: boolean;
+    signal_buffer_mins: number;
+    // ── Order Execution ───────────────────────────────
+    expiry?: number;
+    orderType?: string;
+    productType?: string;
+    // ── Risk Controls ─────────────────────────────────
+    max_loss_points: number;
+    max_trade_limit: number;
+    enable_per_trade_max_loss: boolean;
+    enable_daily_max_loss: boolean;
+    // ── Scanning Behaviour ────────────────────────────
+    halt_scanning_when_open: boolean;
+}
+
+export interface AdvancedBacktestPayload {
+    symbol: string;
+    resolution: string;
+    date_from: string;
+    date_to: string;
+    quantity: number;
+    delta: number;
+    target: number;
+    stop_loss: number;
+    avg_trigger: number;
+    avg_sl: number;
+    strike_offset: number;
+    enable_averaging: boolean;
+    start_time: string;
+    end_time: string;
+    signal_buffer_mins: number;
+    max_loss_points: number;
+    max_trade_limit: number;
+    enable_per_trade_max_loss: boolean;
+    enable_daily_max_loss: boolean;
+    halt_scanning_when_open: boolean;
+}
+
+export interface BacktestResults {
+    success: boolean;
+    results?: {
+        performance?: {
+            total_trades: number;
+            wins: number;
+            losses: number;
+            win_rate: number;
+            total_points: number;
+            cash_pl: number;
+            invested: number;
+            roi: number;
+            avg_per_trade: number;
+        };
+        trade_log?: any[];
+    }
+}
+
+
+@Injectable({
+    providedIn: 'root'
+})
+export class TradingApiService {
+    private baseUrl = environment.apiUrl;
+
+    constructor(private http: HttpClient) { }
+
+    getStatus(): Observable<{ success: boolean; status: LiveStatus }> {
+        return this.http.get<{ success: boolean; status: LiveStatus }>(
+            `${this.baseUrl}/api/live-trading/status`
+        );
+    }
+
+    /**
+     * Opens a persistent WebSocket to /ws/live-trading.
+     * The server pushes the full status payload every ~1 second.
+     * Auto-reconnects after 3 s if the connection drops.
+     * Call destroy$.next() / destroy$.complete() to close permanently.
+     */
+    getStatusWS(destroy$: Subject<void>): Observable<{ success: boolean; status: LiveStatus }> {
+        const wsUrl = this.baseUrl
+            .replace(/^https/, 'wss')
+            .replace(/^http/, 'ws') + '/ws/live-trading';
+
+        return new Observable(observer => {
+            let ws: WebSocket;
+
+            const connect = () => {
+                ws = new WebSocket(wsUrl);
+
+                ws.onmessage = (evt) => {
+                    try { observer.next(JSON.parse(evt.data)); } catch { }
+                };
+
+                ws.onerror = () => { /* close will fire next */ };
+
+                ws.onclose = () => {
+                    // Auto-reconnect after 3 s (unless destroyed)
+                    timer(3000).pipe(takeUntil(destroy$)).subscribe(() => connect());
+                };
+            };
+
+            connect();
+
+            // Teardown: close the socket when the Observable is unsubscribed
+            return () => {
+                if (ws) ws.close();
+            };
+        });
+    }
+
+    startSession(params: StartSessionPayload): Observable<{ success: boolean; message: string }> {
+        return this.http.post<{ success: boolean; message: string }>(
+            `${this.baseUrl}/api/live-trading/start`,
+            { params }
+        );
+    }
+
+    updateConfig(params: Partial<StartSessionPayload>): Observable<{ success: boolean; applied: string[] }> {
+        return this.http.patch<{ success: boolean; applied: string[] }>(
+            `${this.baseUrl}/api/live-trading/update-config`,
+            { params }
+        );
+    }
+
+    stopSession(): Observable<{ success: boolean }> {
+        return this.http.post<{ success: boolean }>(
+            `${this.baseUrl}/api/live-trading/stop`,
+            {}
+        );
+    }
+
+    forceExit(symbol: string, qty: number, is_buy: boolean, avg_price: number, ltp: number): Observable<{ success: boolean }> {
+        return this.http.post<{ success: boolean }>(
+            `${this.baseUrl}/api/live-trading/force-exit`,
+            { symbol, qty, is_buy, avg_price, ltp }
+        );
+    }
+
+    resetDailyGuard(): Observable<{ success: boolean }> {
+        return this.http.post<{ success: boolean }>(
+            `${this.baseUrl}/api/live-trading/reset-daily-guard`,
+            {}
+        );
+    }
+
+    getOrders(): Observable<{ success: boolean; orders: any[] }> {
+        return this.http.get<{ success: boolean; orders: any[] }>(
+            `${this.baseUrl}/api/live-trading/orders`
+        );
+    }
+
+    getExpiries(symbol: string): Observable<{ success: boolean; expiries: number[] }> {
+        return this.http.get<{ success: boolean; expiries: number[] }>(
+            `${this.baseUrl}/api/fyers/expiries?symbol=${symbol}`
+        );
+    }
+
+    getSpotPrice(symbol: string): Observable<{ success: boolean; lp: number; message?: string }> {
+        return this.http.get<{ success: boolean; lp: number; message?: string }>(
+            `${this.baseUrl}/api/live-trading/spot/${symbol}`
+        );
+    }
+
+    getMarketStatus(): Observable<{ open: boolean; message: string; time: string }> {
+        return this.http.get<{ open: boolean; message: string; time: string }>(
+            `${this.baseUrl}/api/fyers/market-status`
+        );
+    }
+
+    getFyersLoginUrl(): Observable<{ success: boolean; login_url: string }> {
+        return this.http.get<{ success: boolean; login_url: string }>(
+            `${this.baseUrl}/api/fyers/login-url`
+        );
+    }
+
+    getFyersStatus(): Observable<{ authenticated: boolean; client_id: string }> {
+        return this.http.get<{ authenticated: boolean; client_id: string }>(
+            `${this.baseUrl}/api/fyers/status`
+        );
+    }
+
+    logoutFyers(): Observable<{ success: boolean; message: string }> {
+        return this.http.post<{ success: boolean; message: string }>(
+            `${this.baseUrl}/api/fyers/logout`,
+            {}
+        );
+    }
+
+    runAdvancedBacktest(payload: AdvancedBacktestPayload): Observable<BacktestResults> {
+        return this.http.post<BacktestResults>(
+            `${this.baseUrl}/api/fyers/smc-backtest`,
+            payload
+        );
+    }
+}
+

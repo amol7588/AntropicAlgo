@@ -1,0 +1,178 @@
+<div class="scanner-container">
+  <div class="header-ribbon">
+    <div class="title-group">
+      <h1>Sectoral Momentum Scanner</h1>
+      <p class="subtitle">Intraday Top-Down Analysis • Indian Equities</p>
+    </div>
+    
+    <div class="timer-group">
+      <div class="stat-item">
+        <span class="label">Min Beta:</span>
+        <input type="number" [(ngModel)]="config.minBeta" step="0.1" min="0" class="mini-input">
+      </div>
+      <div class="stat-item">
+        <span class="label">Last Updated:</span>
+        <span class="value">{{ lastUpdated || '--:--' }}</span>
+      </div>
+      <div class="stat-item">
+        <span class="label">Next Scan:</span>
+        <span class="value accent">{{ formatCountdown() }}</span>
+      </div>
+      <div class="controls-row">
+        <button class="settings-btn" (click)="showSettings = !showSettings">
+          ⚙️ Settings
+        </button>
+        <button class="refresh-btn" (click)="fetchScan()" [class.spinning]="loading">
+          <span class="btn-icon">🔄</span> Refresh
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="settings-drawer" *ngIf="showSettings">
+    <div class="settings-panel panel shadow">
+      <h3>Scanner Configuration</h3>
+      <div class="settings-grid">
+        <div class="form-group">
+          <label>Auto-Refresh (Minutes)</label>
+          <input type="number" [(ngModel)]="config.refreshIntervalMins" min="1" max="60">
+        </div>
+        <div class="form-group">
+          <label>Timeframe</label>
+          <select [(ngModel)]="config.resolution">
+            <option *ngFor="let r of resolutions" [value]="r.value">{{ r.label }}</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Min Momentum Score</label>
+          <input type="number" [(ngModel)]="config.minMomentumScore" step="0.1">
+        </div>
+        <div class="form-group">
+          <label>Sectors to Show</label>
+          <input type="number" [(ngModel)]="config.showSectorsCount" min="1" max="15">
+        </div>
+      </div>
+      <div class="settings-actions">
+        <button class="cancel-btn" (click)="showSettings = false">Discard</button>
+        <button class="apply-btn" (click)="applySettings()">⚡ Save & Refresh</button>
+      </div>
+    </div>
+  </div>
+
+  <div *ngIf="loading && !scanResults" class="loading-overlay">
+    <div class="spinner"></div>
+    <p>Scanning sectors and stocks...</p>
+  </div>
+
+  <div class="content-grid" *ngIf="scanResults">
+    <!-- Sector Rankings Section -->
+    <div class="sectors-section panel">
+      <div class="panel-header">
+        <h2>Sector Performance</h2>
+        <span class="legend">Intraday Momentum (%)</span>
+      </div>
+      
+      <div class="sector-bars">
+        <div *ngFor="let sector of scanResults.sectors" class="sector-bar-item">
+          <div class="sector-info">
+            <span class="sector-name">{{ sector.name }}</span>
+            <span class="sector-pct" [class.positive]="sector.intraday_momentum > 0" 
+                  [class.negative]="sector.intraday_momentum < 0">
+              {{ sector.intraday_momentum > 0 ? '+' : '' }}{{ sector.intraday_momentum }}%
+            </span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" 
+                 [style.width.%]="Math.abs(sector.intraday_momentum) * 20" 
+                 [class.pos]="sector.intraday_momentum > 0"
+                 [class.neg]="sector.intraday_momentum < 0"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recommendations Grid -->
+    <div class="recommendations-grid">
+      <!-- Strong Buys -->
+      <div class="momentum-panel panel buy-panel">
+        <div class="panel-header">
+          <h2>🚀 Strong Buy Candidates</h2>
+          <span class="badge buy">Sector Aligned</span>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Sector</th>
+                <th>Price</th>
+                <th>VWAP</th>
+                <th>Beta</th>
+                <th>RSI</th>
+                <th>Chg%</th>
+                <th class="text-right">Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              <ng-container *ngFor="let stock of scanResults.top_buys">
+                <tr *ngIf="stock.beta >= config.minBeta && stock.momentum_score >= config.minMomentumScore">
+                  <td class="symbol-name">{{ stock.symbol.replace('NSE:', '').replace('-EQ', '') }}</td>
+                  <td class="sector-label">{{ stock.sector }}</td>
+                  <td class="price">{{ stock.ltp | number:'1.2-2' }}</td>
+                  <td class="vwap">{{ stock.vwap | number:'1.1-2' }}</td>
+                  <td class="beta" [class.high-beta]="stock.beta > 1">{{ stock.beta }}</td>
+                  <td class="rsi" [class.rsi-bullish]="stock.rsi > 60" [class.rsi-bearish]="stock.rsi < 40">{{ stock.rsi }}</td>
+                  <td class="pct positive">+{{ stock.pct_change | number:'1.2-2' }}%</td>
+                  <td class="score text-right">{{ stock.momentum_score }}</td>
+                </tr>
+              </ng-container>
+              <tr *ngIf="scanResults.top_buys.length === 0">
+                <td colspan="8" class="no-data">No high-momentum buys found</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Strong Sells -->
+      <div class="momentum-panel panel sell-panel">
+        <div class="panel-header">
+          <h2>🔻 Strong Sell Candidates</h2>
+          <span class="badge sell">Sector Aligned</span>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Sector</th>
+                <th>Price</th>
+                <th>VWAP</th>
+                <th>Beta</th>
+                <th>RSI</th>
+                <th>Chg%</th>
+                <th class="text-right">Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              <ng-container *ngFor="let stock of scanResults.top_sells">
+                <tr *ngIf="stock.beta >= config.minBeta && stock.momentum_score >= config.minMomentumScore">
+                  <td class="symbol-name">{{ stock.symbol.replace('NSE:', '').replace('-EQ', '') }}</td>
+                  <td class="sector-label">{{ stock.sector }}</td>
+                  <td class="price">{{ stock.ltp | number:'1.2-2' }}</td>
+                  <td class="vwap">{{ stock.vwap | number:'1.1-2' }}</td>
+                  <td class="beta" [class.high-beta]="stock.beta > 1">{{ stock.beta }}</td>
+                  <td class="rsi" [class.rsi-bullish]="stock.rsi > 60" [class.rsi-bearish]="stock.rsi < 40">{{ stock.rsi }}</td>
+                  <td class="pct negative">{{ stock.pct_change | number:'1.2-2' }}%</td>
+                  <td class="score text-right">{{ stock.momentum_score }}</td>
+                </tr>
+              </ng-container>
+              <tr *ngIf="scanResults.top_sells.length === 0">
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,14 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.10.0
+python-multipart>=0.0.12
+requests==2.31.0
+fyers-apiv3>=3.1.10
+# aws-lambda-powertools>=3.24.0
+passlib[bcrypt]
+python-jose[cryptography]
+python-dotenv>=1.0.1
+gunicorn>=23.0.0
+openpyxl>=3.1.0
+pytz
+twilio

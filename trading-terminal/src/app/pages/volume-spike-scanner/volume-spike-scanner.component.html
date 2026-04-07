@@ -1,0 +1,116 @@
+<div class="scanner-container">
+  <header class="scanner-header">
+    <div class="header-left">
+      <h1>Volume Spike <span class="accent">Scanner</span></h1>
+      <p class="subtitle">Identifying momentum via institutional-grade volume bursts</p>
+    </div>
+    
+    <div class="scanner-controls">
+      <div class="control-group">
+        <label>Timeframe</label>
+        <select [(ngModel)]="resolution" (change)="runScanner()">
+          <option value="1">1 Minute</option>
+          <option value="5">5 Minutes</option>
+          <option value="15">15 Minutes</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label>Min Beta</label>
+        <input type="number" [(ngModel)]="minBeta" min="0" step="0.1">
+      </div>
+      
+      <div class="control-group">
+        <label>Lookback (Candles)</label>
+        <input type="number" [(ngModel)]="lookback" (change)="runScanner()" min="1" max="1000">
+      </div>
+      
+      <div class="refresh-status">
+        <div class="progress-ring">
+          <span class="countdown-val">{{ countdown }}s</span>
+        </div>
+        <button (click)="runScanner()" class="refresh-btn" [class.spinning]="loading">
+          <i class="refresh-icon">↻</i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="status-summary" *ngIf="lastUpdated">
+    <div class="summary-item">
+      <span class="label">Last Ran:</span>
+      <span class="value">{{ lastUpdated }}</span>
+    </div>
+    <div class="summary-item">
+      <span class="label">Signals Found:</span>
+      <span class="value signal-count">{{ signals.length }}</span>
+    </div>
+    <div class="loader-line" *ngIf="loading"></div>
+  </div>
+
+  <div class="no-signals" *ngIf="signals.length === 0 && !loading">
+    <div class="empty-icon">🔍</div>
+    <h3>No Volumetric Spikes Detected</h3>
+    <p>Watching Nifty 50 stocks for massive volume clusters...</p>
+  </div>
+
+  <div class="signals-grid">
+    <ng-container *ngFor="let sig of signals">
+      <div class="signal-card" *ngIf="sig.beta >= minBeta"
+           [class.bullish]="sig.vwap_signal === 'ABOVE'" 
+           [class.bearish]="sig.vwap_signal === 'BELOW'">
+        <div class="card-header">
+          <div class="symbol-info">
+            <h2 class="symbol-name">{{ sig.symbol.replace('NSE:', '').replace('-EQ', '') }}</h2>
+            <span class="price">₹{{ sig.price }}</span>
+          </div>
+          <div class="signal-time">{{ sig.time }}</div>
+        </div>
+        
+        <div class="vol-metric">
+          <div class="vol-ratio">
+            <span class="multiplier">{{ sig.volume_multiple }}x</span>
+            <span class="ratio-label">Vol Spike vs L100</span>
+          </div>
+          <div class="vol-bar-container">
+            <div class="vol-bar" [style.width.%]="100"></div>
+            <div class="vol-threshold" [style.width.%]="100 / sig.volume_multiple"></div>
+          </div>
+        </div>
+
+        <div class="indicators">
+          <div class="indicator-item">
+            <span class="ind-label">VWAP</span>
+            <span class="ind-value" [ngClass]="getVWAPClass(sig.vwap_signal)">
+              {{ sig.vwap }} <span class="dir-arrow">{{ sig.vwap_signal === 'ABOVE' ? '▲' : '▼' }}</span>
+            </span>
+          </div>
+
+          <div class="indicator-item">
+            <span class="ind-label">Beta</span>
+            <span class="ind-value beta-value" [class.high-beta]="sig.beta > 1">
+              {{ sig.beta || 1.0 }}
+            </span>
+          </div>
+          
+          <div class="indicator-item">
+            <span class="ind-label">RSI</span>
+            <span class="ind-value" [ngClass]="getRSIClass(sig.rsi)">
+              {{ getRSIDisplay(sig.rsi) }}
+            </span>
+          </div>
+        </div>
+
+        <div class="card-footer">
+          <div class="volume-counts">
+            <span>Vol: {{ (sig.volume / 1000).toFixed(1) }}k</span>
+            <span class="max">Max L100: {{ (sig.max_volume_100 / 1000).toFixed(1) }}k</span>
+          </div>
+          <div class="signal-badge">
+            {{ sig.rsi_signal }}
+          </div>
+        </div>
+      </div>
+    </ng-container>
+  </div>
+</div>

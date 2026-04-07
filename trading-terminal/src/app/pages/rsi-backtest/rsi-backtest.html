@@ -1,0 +1,347 @@
+<div class="backtest-container">
+    <!-- ════════ HEADER ════════ -->
+    <div class="header">
+        <div class="title-group">
+            <h1><i class="fas fa-wave-square"></i> RSI Strategy Benchmark Lab</h1>
+            <p class="subtitle">Relative Strength Index · Momentum & Reversion · Nifty 100 Universe</p>
+        </div>
+        <div class="actions">
+            <button class="btn-settings" (click)="showSettings = !showSettings" [class.active]="showSettings">
+                <i class="fas" [class.fa-cog]="!showSettings" [class.fa-times]="showSettings"></i>
+                {{ showSettings ? 'Hide Parameters' : 'RSI Parameters' }}
+            </button>
+            <button class="btn-run" [disabled]="isLoading" (click)="runStrategy()">
+                <i class="fas" [class.fa-bolt]="!isLoading" [class.fa-circle-notch]="isLoading" [class.fa-spin]="isLoading"></i>
+                {{ isLoading ? 'Processing...' : 'Run Strategy' }}
+            </button>
+        </div>
+    </div>
+
+    <!-- ════════ ERROR BANNER ════════ -->
+    <div class="error-banner" *ngIf="error">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span>{{ error }}</span>
+        <button (click)="error = null">&times;</button>
+    </div>
+
+    <!-- ════════ PARAMETER CONTROLS ════════ -->
+    <div class="settings-panel" *ngIf="showSettings">
+        <div class="settings-grid">
+            <div class="setting-item highlight-blue">
+                <label>Stock Selection</label>
+                <div class="select-wrapper">
+                    <select [(ngModel)]="params.symbol" (change)="onSymbolChange()" [disabled]="isLoading">
+                        <option value="QUALIFIED" *ngIf="qualifiedSymbols.size > 0">Universe: Stable Edge (40%+)</option>
+                        <option value="ALL">Universe: Nifty 100 Full Scan</option>
+                        <option *ngFor="let s of symbols" [value]="s.value" [disabled]="!isSymbolQualified(s.value)">
+                            {{ s.label }}{{ !isSymbolQualified(s.value) ? ' (Low Accuracy)' : '' }}
+                        </option>
+                    </select>
+                </div>
+            </div>
+            <div class="setting-item highlight">
+                <label><i class="fas fa-shield-alt"></i> Max Loss Per Trade (₹)</label>
+                <div class="input-wrapper">
+                   <input type="number" [(ngModel)]="params.max_loss" min="1" [disabled]="isLoading">
+                </div>
+                <small class="filter-hint">Fixed risk for position sizing</small>
+            </div>
+            <div class="setting-item">
+                <label><i class="fas fa-tag"></i> Max Stock Price (₹)</label>
+                <div class="input-wrapper">
+                   <input type="number" [(ngModel)]="params.max_price" min="0" [disabled]="isLoading">
+                </div>
+                <small class="filter-hint">Skip stocks priced above this value (e.g., 2000)</small>
+            </div>
+            <div class="setting-item">
+                <label><i class="fas fa-bullseye"></i> Min Accuracy (%)</label>
+                <div class="input-wrapper">
+                   <input type="number" [(ngModel)]="params.min_accuracy" min="0" max="100" [disabled]="isLoading">
+                </div>
+                <small class="filter-hint">Only show P&L for stocks above this win rate</small>
+            </div>
+            <div class="setting-item">
+                <label><i class="fas fa-history"></i> Dynamic Trailing SL</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.trailing_sl" [disabled]="isLoading">
+                    <span class="label-text">Lock in profits as price moves</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Resolution (Min)</label>
+                <select [(ngModel)]="params.resolution" [disabled]="isLoading">
+                    <option *ngFor="let r of resolutions" [value]="r.value">{{ r.label }}</option>
+                </select>
+            </div>
+            <div class="setting-item date">
+                <label>From</label>
+                <input type="date" [(ngModel)]="params.date_from" [disabled]="isLoading">
+            </div>
+            <div class="setting-item date">
+                <label>To</label>
+                <input type="date" [(ngModel)]="params.date_to" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>RSI Period</label>
+                <input type="number" [(ngModel)]="params.rsi_period" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>Oversold (Buy Zone)</label>
+                <input type="number" [(ngModel)]="params.oversold" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>Overbought (Sell Zone)</label>
+                <input type="number" [(ngModel)]="params.overbought" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>Stop Loss (%)</label>
+                <input type="number" [(ngModel)]="params.stop_loss" step="0.1" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>Risk:Reward Ratio</label>
+                <input type="number" [(ngModel)]="params.rr_ratio" step="0.5" [disabled]="isLoading">
+            </div>
+        </div>
+    </div>
+
+    <!-- ════════ LOADER OVERLAY ════════ -->
+    <div class="loader-overlay" *ngIf="isLoading">
+        <div class="loader-content">
+            <div class="spinner"></div>
+            <p *ngIf="!isAutoQualifying">Optimizing RSI Strategy...</p>
+            <p *ngIf="isAutoQualifying">Auto-Qualifying Nifty 100 Symbols (Last 30 Days)...</p>
+            <div class="progress-info" *ngIf="isScanning">
+                <span class="symbol">{{ scanningSymbol }}</span>
+                <span class="percent">{{ currentProgress }}%</span>
+                <div class="progress-bar-mini">
+                    <div class="fill" [style.width.%]="currentProgress"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ════════ RESULTS DASHBOARD ════════ -->
+    <div class="results-dashboard" *ngIf="results || scanResults">
+        
+        <!-- Summary Stats Grid -->
+        <div class="stats-grid" *ngIf="results?.results?.performance || scanResults">
+            <!-- Single Stock Stats -->
+            <ng-container *ngIf="results?.results?.performance">
+                <div class="stat-card pnl">
+                    <span class="label">Total Net P&L</span>
+                    <span class="value" [class.up]="results!.results!.performance!.cash_pl >= 0" [class.down]="results!.results!.performance!.cash_pl < 0">
+                        ₹{{ results!.results!.performance!.cash_pl | number:'1.2-2' }}
+                    </span>
+                </div>
+                <div class="stat-card trades">
+                    <span class="label">Total Signals</span>
+                    <span class="value">{{ results!.results!.performance!.total_trades }}</span>
+                </div>
+                <div class="stat-card winrate">
+                    <span class="label">Win Rate</span>
+                    <span class="value">{{ results!.results!.performance!.win_rate | number:'1.1-1' }}%</span>
+                </div>
+                <div class="stat-card pnl">
+                    <span class="label">Qualified Performance (40%+)</span>
+                    <span class="value" [class.up]="results!.results!.performance!.win_rate >= params.min_accuracy" [class.down]="results!.results!.performance!.win_rate < params.min_accuracy">
+                        {{ results!.results!.performance!.win_rate >= params.min_accuracy ? 'PASSED' : 'FAILED' }}
+                    </span>
+                </div>
+            </ng-container>
+
+            <!-- Scanner Aggregated Stats -->
+            <ng-container *ngIf="scanResults && !results">
+                <div class="stat-card pnl">
+                    <span class="label">Universe Net P&L (40%+)</span>
+                    <span class="value" [class.up]="getScannerTotalPl() >= 0" [class.down]="getScannerTotalPl() < 0">
+                        ₹{{ getScannerTotalPl() | number:'1.0-0' }}
+                    </span>
+                </div>
+                <div class="stat-card trades">
+                    <span class="label">Total Opportunities</span>
+                    <span class="value">{{ qualifiedSymbols.size }} symbols</span>
+                </div>
+                <div class="stat-card winrate">
+                    <span class="label">Best Performer</span>
+                    <span class="value">{{ getTopPerformers().length > 0 ? getTopPerformers()[0].symbol.replace('NSE:', '').replace('-EQ', '') : 'N/A' }}</span>
+                </div>
+                <div class="stat-card wins">
+                    <span class="label">Overall Success</span>
+                    <span class="value">{{ getScannerSuccessRate() | number:'1.1-1' }}%</span>
+                </div>
+            </ng-container>
+        </div>
+
+        <!-- PNL ELITE STOCKS (Scanner Only) -->
+        <div class="top-performers-container" [hidden]="getTopPerformers().length === 0">
+            <h2 class="section-title"><i class="fas fa-medal"></i> PNL ELITE STOCKS — RSI Strategy</h2>
+            <div class="top-grid">
+                <div class="performer-card" *ngFor="let p of getTopPerformers()" (click)="viewStockResults(p.symbol)" style="cursor: pointer;">
+                    <div class="top-row">
+                        <span class="symbol">{{ p.symbol.replace('NSE:', '').replace('-EQ', '') }}</span>
+                        <div class="badges">
+                            <span class="win-badge">{{ p.win_rate | number:'1.1-1' }}% Win</span>
+                            <span class="qualified-badge"><i class="fas fa-check-circle"></i> STABLE EDGE</span>
+                        </div>
+                    </div>
+                    <div class="mid-row">
+                        <span class="pnl" [class.up]="p.cash_pl > 0" [class.down]="p.cash_pl < 0">₹{{ p.cash_pl | number:'1.0-0' }}</span>
+                        <span class="trades">{{ p.total_trades }} signal(s)</span>
+                    </div>
+                    <div class="rate-bar"><div class="fill" [style.width.%]="p.win_rate"></div></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 🔱 QUALIFIED STABLE EDGE POOL (All 40%+) -->
+        <div class="qualified-pool-container" *ngIf="qualifiedSymbols.size > 0">
+            <h2 class="section-title"><i class="fas fa-trophy"></i> QUALIFIED STABLE EDGE POOL — 30D Analysis</h2>
+            <div class="pool-grid">
+                <div class="pool-item" *ngFor="let sym of qualifiedSymbols" (click)="viewStockResults(sym)">
+                    <div class="pool-symbol">
+                        <span class="ticker">{{ sym.replace('NSE:', '').replace('-EQ', '') }}</span>
+                        <div class="accuracy-tag"><i class="fas fa-check"></i> 40%+ Edge</div>
+                    </div>
+                    <div class="pool-action">
+                        <i class="fas fa-search-plus"></i> View Plan
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="results-split">
+            <!-- Left Side: Stock Summary -->
+            <div class="results-content summary">
+                <div class="content-header">
+                    <h2>Stock Summary</h2>
+                    <span class="count">{{ scanResults ? scanResults.scan_results?.length : '1' }} symbols</span>
+                </div>
+                <div class="table-container shadow-scrollbar">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>Win Rate</th>
+                                <th>Net P&L</th>
+                                <th>Trades</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <!-- Scanner Results -->
+                            <ng-container *ngIf="scanResults">
+                                <tr *ngFor="let s of scanResults.scan_results" class="clickable-row" (click)="viewStockResults(s.symbol)">
+                                    <td><span class="symbol-tag">{{ s.symbol.replace('NSE:', '').replace('-EQ', '') }}</span></td>
+                                    <td>{{ s.win_rate | number:'1.1-1' }}%</td>
+                                    <td [class.up]="s.cash_pl > 0" [class.down]="s.cash_pl < 0">₹{{ s.cash_pl | number:'1.0-0' }}</td>
+                                    <td class="trades-count">{{ s.total_trades }}</td>
+                                </tr>
+                            </ng-container>
+                            <!-- Single Result -->
+                            <tr *ngIf="!scanResults && results" class="clickable-row active">
+                                <td><span class="symbol-tag">{{ params.symbol.replace('NSE:', '').replace('-EQ', '') }}</span></td>
+                                <td>{{ results!.results!.performance!.win_rate | number:'1.1-1' }}%</td>
+                                <td [class.up]="results!.results!.performance!.cash_pl > 0" [class.down]="results!.results!.performance!.cash_pl < 0">₹{{ results!.results!.performance!.cash_pl | number:'1.0-0' }}</td>
+                                <td class="trades-count">{{ results!.results!.performance!.total_trades }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Right Side: Recent Trades Log -->
+            <div class="results-content trades">
+                <div class="content-header">
+                    <h2>{{ results ? 'Stock Execution Log' : 'Universe Combined Log' }}</h2>
+                    <span class="count">{{ results?.results?.trade_log?.length || universeTrades.length }} matches</span>
+                </div>
+                <div class="table-container shadow-scrollbar">
+                    <!-- Single Stock Table -->
+                    <table *ngIf="results">
+                        <thead>
+                            <tr>
+                                <th>Time (In/Out)</th>
+                                <th>Type</th>
+                                <th>Exec Prices</th>
+                                <th>Plan (SL/TP)</th>
+                                <th>Pts</th>
+                                <th>Outcome</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr *ngFor="let trade of results.results?.trade_log">
+                                <td class="time">
+                                    <div class="in-out">
+                                        <span class="in">{{ trade.entry_time | date:'dd MMM, HH:mm' }}</span>
+                                        <span class="out">{{ trade.exit_time | date:'HH:mm' }}</span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <span class="type-badge" [class.bull]="trade.type === 'bullish'" [class.bear]="trade.type === 'bearish'">
+                                        {{ trade.type === 'bullish' ? 'BUY' : 'SELL' }}
+                                    </span>
+                                </td>
+                                <td class="prices">
+                                    <div class="price-stack">
+                                        <span class="entry">E: {{ trade.entry_price }}</span>
+                                        <span class="exit">X: {{ trade.exit_price }}</span>
+                                    </div>
+                                </td>
+                                <td class="plan">
+                                    <div class="plan-stack">
+                                        <span class="sl">SL: {{ trade.initial_sl }}</span>
+                                        <span class="tp">TP: {{ trade.initial_tp }}</span>
+                                    </div>
+                                </td>
+                                <td [class.up]="trade.points > 0" [class.down]="trade.points < 0">{{ formatPnl(trade.points) }}</td>
+                                <td><span class="outcome-badge" [ngClass]="getOutcomeClass(trade.outcome)">{{ trade.outcome }}</span></td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <!-- Universe Combined Table -->
+                    <table *ngIf="!results && universeTrades.length > 0">
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>Time</th>
+                                <th>Exec Prices</th>
+                                <th>Plan</th>
+                                <th>Pts</th>
+                                <th>Outcome</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr *ngFor="let trade of universeTrades" class="clickable-row">
+                                <td class="symbol-col"><strong>{{ trade.symbol }}</strong></td>
+                                <td class="time">
+                                    <div class="in-out">
+                                        <span class="in">{{ trade.entry_time | date:'dd MMM, HH:mm' }}</span>
+                                    </div>
+                                </td>
+                                <td class="prices">
+                                    <div class="price-stack">
+                                        <span class="entry">E: {{ trade.entry_price }}</span>
+                                        <span class="exit">X: {{ trade.exit_price }}</span>
+                                    </div>
+                                </td>
+                                <td class="plan">
+                                    <div class="plan-stack">
+                                        <span class="sl">S:{{ trade.initial_sl }}</span>
+                                        <span class="tp">T:{{ trade.initial_tp }}</span>
+                                    </div>
+                                </td>
+                                <td [class.up]="trade.points > 0" [class.down]="trade.points < 0">{{ formatPnl(trade.points) }}</td>
+                                <td><span class="outcome-badge" [ngClass]="getOutcomeClass(trade.outcome)">{{ trade.outcome }}</span></td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <div *ngIf="!results && universeTrades.length === 0" class="empty-trades">
+                        <i class="fas fa-satellite-dish"></i>
+                        <p>Scanning Nifty 100 universe... Trades will appear here as they are discovered by the RSI engine.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

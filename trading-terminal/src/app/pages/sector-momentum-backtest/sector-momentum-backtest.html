@@ -1,0 +1,98 @@
+<div class="backtest-container">
+  <div class="header-section">
+    <h1>Sectoral Momentum Backtest</h1>
+    <p>Simulate strategy performance across leading/lagging sectors with 15-min resolution.</p>
+  </div>
+
+  <div class="settings-panel" [class.hidden]="!showSettings">
+    <div class="settings-grid">
+      <div class="form-group">
+        <label>Lookback (Days)</label>
+        <input type="number" [(ngModel)]="params.lookback_days" placeholder="30">
+      </div>
+      <div class="form-group">
+        <label>Risk Per Trade (₹)</label>
+        <input type="number" [(ngModel)]="params.risk_per_trade" placeholder="1000">
+      </div>
+      <div class="form-group">
+        <label>RR Ratio</label>
+        <input type="number" [(ngModel)]="params.rr_ratio" step="0.5" placeholder="2.0">
+      </div>
+      <div class="form-group">
+        <label>RSI Period</label>
+        <input type="number" [(ngModel)]="params.rsi_period" placeholder="14">
+      </div>
+    </div>
+    <div class="actions">
+      <button class="run-btn" (click)="runBacktest()" [disabled]="loading">
+        {{ loading ? 'Simulating...' : 'Run Simulation' }}
+      </button>
+    </div>
+  </div>
+
+  <div *ngIf="loading" class="loading-state">
+    <div class="spinner"></div>
+    <p>FETCHING INDEX & STOCK DATA... (Can take 20-30s)</p>
+  </div>
+
+  <div *ngIf="error" class="error-msg">
+    {{ error }}
+    <button (click)="showSettings = true">Return to Settings</button>
+  </div>
+
+  <div *ngIf="results && !loading" class="results-layout">
+    <div class="summary-cards">
+      <div class="card pnl-card" [class.positive]="results.summary.net_pnl > 0">
+        <span class="label">Net PnL</span>
+        <span class="value">₹{{ results.summary.net_pnl | number:'1.2-2' }}</span>
+      </div>
+      <div class="card">
+        <span class="label">Win Rate</span>
+        <span class="value">{{ results.summary.win_rate }}%</span>
+      </div>
+      <div class="card">
+        <span class="label">Total Trades</span>
+        <span class="value">{{ results.summary.total_trades }}</span>
+      </div>
+      <div class="card">
+        <span class="label">Avg PnL/Trade</span>
+        <span class="value">₹{{ results.summary.avg_pnl | number:'1.2-2' }}</span>
+      </div>
+    </div>
+
+    <div class="trades-panel panel">
+      <div class="panel-header">
+        <h2>📜 Detailed Trade Log</h2>
+        <button class="export-link" (click)="showSettings = true">Settings</button>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Entry Time</th>
+              <th>Symbol</th>
+              <th>Sector</th>
+              <th>Type</th>
+              <th>Price</th>
+              <th>Outcome</th>
+              <th class="text-right">PnL (Net)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let t of results.trade_log">
+              <td>{{ t.entry_time | date:'dd MMM, HH:mm' }}</td>
+              <td><strong>{{ t.symbol.replace('NSE:', '').replace('-EQ', '') }}</strong></td>
+              <td><span class="sector-badge">{{ t.sector }}</span></td>
+              <td><span class="badge" [class.buy]="t.type === 'bullish'" [class.sell]="t.type === 'bearish'">{{ t.type }}</span></td>
+              <td>{{ t.entry_price | number:'1.2-2' }}</td>
+              <td><span [class]="getOutcomeClass(t.outcome)">{{ t.outcome }}</span></td>
+              <td class="text-right" [class.positive]="t.pnl > 0" [class.negative]="t.pnl < 0">
+                {{ formatPnl(t.pnl) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>

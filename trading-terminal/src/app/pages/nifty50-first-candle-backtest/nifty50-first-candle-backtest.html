@@ -1,0 +1,394 @@
+<div class="backtest-container">
+    <div class="header">
+        <div class="title-group">
+            <h1><i class="fas fa-chart-area"></i> ORB + VWAP Strategy Backtest</h1>
+            <p class="subtitle">Opening Range Breakout confirmed by VWAP · Stock ADR% Quality Filter · Nifty 50</p>
+        </div>
+        <div class="actions">
+            <button class="btn-settings" (click)="showSettings = !showSettings" [class.active]="showSettings">
+                <i class="fas" [class.fa-cog]="!showSettings" [class.fa-times]="showSettings"></i>
+                {{ showSettings ? 'Hide Settings' : 'Backtest Params' }}
+            </button>
+            <button class="btn-run" [disabled]="isLoading" (click)="runBacktest()">
+                <i class="fas" [class.fa-play]="!isLoading" [class.fa-circle-notch]="isLoading" [class.fa-spin]="isLoading"></i>
+                {{ isLoading ? 'Processing Universe...' : 'Run Full Backtest' }}
+            </button>
+        </div>
+    </div>
+
+    <div class="error-banner" *ngIf="error">
+        <i class="fas fa-exclamation-triangle"></i>
+        <span>{{ error }}</span>
+        <button (click)="error = null">&times;</button>
+    </div>
+
+    <!-- Parameter Controls -->
+    <div class="settings-panel" *ngIf="showSettings || isLoading">
+        <div class="settings-grid">
+            <div class="setting-item">
+                <label>Stock Selection</label>
+                <div class="select-wrapper">
+                    <select [(ngModel)]="params.symbol" [disabled]="isLoading">
+                        <option value="ALL">All Nifty 50 Stocks</option>
+                        <option *ngFor="let s of allAvailableSymbols" [value]="s">{{ s.replace('NSE:', '') }}</option>
+                    </select>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Timeframe</label>
+                <div class="select-wrapper">
+                    <select [(ngModel)]="params.resolution" [disabled]="isLoading">
+                        <option *ngFor="let r of resolutions" [value]="r.value">{{ r.label }}</option>
+                    </select>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Risk Per Trade (₹)</label>
+                <input type="number" [(ngModel)]="params.risk_per_trade" step="100" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>R:R Ratio</label>
+                <input type="number" [(ngModel)]="params.rr_ratio" step="0.5" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>Lookback (Days)</label>
+                <input type="number" [(ngModel)]="params.lookback_days" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>Dynamic Trailing SL</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.trailing_sl" [disabled]="isLoading">
+                    <span>{{ params.trailing_sl ? 'Enabled (progressive 1R)' : 'Disabled (fixed TP/SL)' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Trend Confirmation</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.trend_filter" [disabled]="isLoading">
+                    <span>{{ params.trend_filter ? 'Selected TF EMA 20 (Trend Alignment)' : 'None (No trend filter)' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Volume Expansion</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.volume_filter" [disabled]="isLoading">
+                    <span>{{ params.volume_filter ? '1.5x Avg (High Liquidity Only)' : 'None (All signals)' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Gap Filter</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.gap_filter" [disabled]="isLoading">
+                    <span>{{ params.gap_filter ? 'Skip if Gap > 0.5%' : 'Allow all gaps' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Body Size Filter</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.body_size_filter" [disabled]="isLoading">
+                    <span>{{ params.body_size_filter ? '0.1% – 1.5% body range' : 'Any candle size' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>2nd Candle Confirm</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.second_candle_confirm" [disabled]="isLoading">
+                    <span>{{ params.second_candle_confirm ? 'Wait for breakout of 1st candle' : 'Enter at 1st candle close' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>RSI Confirmation</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.rsi_filter" [disabled]="isLoading">
+                    <span>{{ params.rsi_filter ? 'RSI 14: Buy<60 | Sell>40' : 'No RSI filter' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Day-of-Week Filter</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.day_of_week_filter" [disabled]="isLoading">
+                    <span>{{ params.day_of_week_filter ? 'Tue–Thu only (skip Mon/Fri)' : 'All weekdays' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>Nifty ADR Filter</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.adr_filter" [disabled]="isLoading">
+                    <span>{{ params.adr_filter ? 'Market Trend Filter' : 'No ADR filter' }}</span>
+                </div>
+            </div>
+            <div class="setting-item" *ngIf="params.adr_filter">
+                <label>ADR Min Threshold (0-50)</label>
+                <input type="number" [(ngModel)]="params.adr_threshold" min="1" max="50" [disabled]="isLoading">
+            </div>
+            <div class="setting-item">
+                <label>VWAP Confirmation</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.vwap_filter" [disabled]="isLoading">
+                    <span>{{ params.vwap_filter ? 'Price vs VWAP Alignment' : 'No VWAP filter' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>9:20 Strong Body (PA)</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.strong_body_filter" [disabled]="isLoading">
+                    <span>{{ params.strong_body_filter ? 'Required Body > 60%' : 'Allow weak/doji' }}</span>
+                </div>
+            </div>
+            <div class="setting-item">
+                <label>9:20 PDH/PDL Breakout</label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.pdh_pdl_filter" [disabled]="isLoading">
+                    <span>{{ params.pdh_pdl_filter ? 'Breakout of Prev Day H/L' : 'Any range' }}</span>
+                </div>
+            </div>
+
+            <!-- ════════ NEW FILTERS ════════ -->
+            <div class="setting-item new-feature">
+                <label>
+                    <span class="new-badge">NEW</span>
+                    ORB + VWAP Combined Entry
+                </label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.orb_vwap_filter" [disabled]="isLoading">
+                    <span>{{ params.orb_vwap_filter ? 'Break ORB High/Low AND VWAP side' : 'Disabled' }}</span>
+                </div>
+                <small class="filter-hint" *ngIf="params.orb_vwap_filter">
+                    🟢 Bull: Close &gt; ORB High &amp;&amp; Close &gt; VWAP &nbsp; 🔴 Bear: Close &lt; ORB Low &amp;&amp; Close &lt; VWAP
+                </small>
+            </div>
+            <div class="setting-item new-feature">
+                <label>
+                    <span class="new-badge">NEW</span>
+                    Stock ADR% Gate
+                </label>
+                <div class="checkbox-wrapper">
+                    <input type="checkbox" [(ngModel)]="params.stock_adr_filter" [disabled]="isLoading">
+                    <span>{{ params.stock_adr_filter ? 'Reject slow stocks below threshold' : 'Disabled (all stocks)' }}</span>
+                </div>
+            </div>
+            <div class="setting-item" *ngIf="params.stock_adr_filter">
+                <label>Min ADR% Threshold</label>
+                <input type="number" [(ngModel)]="params.stock_adr_min_pct" step="0.1" min="0.1" max="5.0" [disabled]="isLoading">
+                <small class="filter-hint">Stocks with 20-day average daily range &lt; this % are skipped. Default: 0.8%</small>
+            </div>
+        </div>
+
+        <div class="scanning-status" *ngIf="isLoading">
+            <div class="status-top">
+                <span class="scanning-label">Scanning: <strong>{{ scanningSymbol }}</strong></span>
+                <span class="percentage">{{ currentProgress }}%</span>
+            </div>
+            <div class="progress-bar">
+                <div class="fill" [style.width.%]="currentProgress"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Results Dashboard -->
+    <div class="results-dashboard" *ngIf="results && (results.summary.length > 0 || isLoading)">
+        <div class="stats-grid">
+            <div class="stat-card pnl">
+                <span class="label">Total Net P&L</span>
+                <span class="value" [class.up]="getTotalPnl() >= 0" [class.down]="getTotalPnl() < 0">
+                    ₹{{ getTotalPnl() | number:'1.2-2' }}
+                </span>
+            </div>
+            <div class="stat-card investment">
+                <span class="label">Total Capital Required</span>
+                <span class="value">₹{{ getTotalInvestment() | number:'1.2-2' }}</span>
+                <small class="mini-label">Individual Max Cap. Peak</small>
+            </div>
+            <div class="stat-card costs">
+                <span class="label">Estimated Costs</span>
+                <span class="value">₹{{ getTotalCharges() | number:'1.2-2' }}</span>
+                <small class="mini-label">Brokerage/Taxes (~0.05%)</small>
+            </div>
+            <div class="stat-card wins">
+                <span class="label">Win Rate</span>
+                <span class="value">{{ getWinRate() | number:'1.1-1' }}%</span>
+                <div class="mini-bar"><div class="fill" [style.width.%]="getWinRate()"></div></div>
+            </div>
+            <div class="stat-card trades">
+                <span class="label">Total Signals</span>
+                <span class="value">{{ results.trades.length }}</span>
+            </div>
+        </div>
+
+        <!-- Top Performers Highlights -->
+        <div class="top-performers-container" [hidden]="getTopPerformers().length === 0">
+            <h2 class="section-title"><i class="fas fa-medal"></i> Top Strategy Outperformers</h2>
+            <div class="top-grid">
+                <div class="performer-card" *ngFor="let p of getTopPerformers()">
+                    <div class="top-row">
+                        <span class="symbol">{{ p.symbol.replace('NSE:', '').replace('-EQ', '') }}</span>
+                        <span class="win-badge">{{ p.win_rate | number:'1.1-1' }}%</span>
+                    </div>
+                    <div class="mid-row">
+                        <span class="pnl" [class.up]="p.pnl > 0" [class.down]="p.pnl < 0">₹{{ p.pnl | number:'1.0-0' }}</span>
+                        <span class="trades">{{ p.trades }} signal(s)</span>
+                    </div>
+                    <div class="rate-bar"><div class="fill" [style.width.%]="p.win_rate"></div></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="results-toolbar">
+            <div class="search-box">
+                <i class="fas fa-search"></i>
+                <input type="text" [(ngModel)]="symbolFilter" placeholder="Filter by stock (e.g. RELIANCE, TCS)...">
+                <button *ngIf="symbolFilter" (click)="symbolFilter = ''">&times;</button>
+            </div>
+        </div>
+
+        <div class="results-split">
+            <!-- Symbol Summary Table -->
+            <div class="results-content summary">
+                <div class="content-header">
+                    <h2>Stock Summary</h2>
+                    <span class="count">{{ getFilteredSummary().length }} symbol(s)</span>
+                </div>
+                <div class="table-container shadow-scrollbar">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>Trades</th>
+                                <th class="sortable" (click)="toggleSummarySort()">
+                                    Win Rate 
+                                    <i class="fas" [class.fa-sort-amount-down]="summarySortOrder === 'desc'" [class.fa-sort-amount-up]="summarySortOrder === 'asc'"></i>
+                                </th>
+                                <th>Net P&L</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr *ngFor="let s of getFilteredSummary()">
+                                <td><span class="symbol-tag">{{ s.symbol.replace('NSE:', '').replace('-EQ', '') }}</span></td>
+                                <td>{{ s.trades }}</td>
+                                <td>{{ s.win_rate | number:'1.1-1' }}%</td>
+                                <td [class.up]="s.pnl > 0" [class.down]="s.pnl < 0">
+                                    ₹{{ s.pnl | number:'1.2-2' }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Trade Log -->
+            <div class="results-content trades">
+                <div class="content-header">
+                    <h2>Recent Trades</h2>
+                    <span class="count">Top 50 matches</span>
+                </div>
+                <div class="table-container shadow-scrollbar">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Entry Time</th>
+                                <th>Exit Time</th>
+                                <th>Symbol</th>
+                                <th>Type</th>
+                                <th>Entry</th>
+                                <th>Exit</th>
+                                <th>Qty</th>
+                                <th>Outcome</th>
+                                <th>Return</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr *ngFor="let trade of getFilteredTrades()">
+                                <td class="time">{{ trade.entry_time | date:'dd MMM, HH:mm' }}</td>
+                                <td class="time">{{ trade.exit_time | date:'dd MMM, HH:mm' }}</td>
+                                <td><span class="symbol-tag">{{ trade.symbol.replace('NSE:', '').replace('-EQ', '') }}</span></td>
+                                <td>
+                                    <span class="type-badge" [class.bull]="trade.type === 'bullish'" [class.bear]="trade.type === 'bearish'">
+                                        {{ trade.type === 'bullish' ? 'BUY' : 'SELL' }}
+                                    </span>
+                                </td>
+                                <td>{{ trade.entry_price | number:'1.2-2' }}</td>
+                                <td>{{ trade.exit_price | number:'1.2-2' }}</td>
+                                <td>{{ trade.quantity }}</td>
+                                <td><span class="outcome-badge" [ngClass]="getOutcomeClass(trade.outcome)">{{ trade.outcome }}</span></td>
+                                <td [class.up]="trade.pnl > 0" [class.down]="trade.pnl < 0">
+                                    {{ formatPnl(trade.pnl) }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Filter Funnel Stats (shown after run) -->
+    <div class="filter-stats-panel" *ngIf="filterStats && !isLoading">
+        <h2 class="section-title"><i class="fas fa-filter"></i> Filter Funnel Breakdown</h2>
+        <p class="filter-stats-sub">How many candle signals each filter blocked across all scanned stocks:</p>
+        <div class="funnel-grid">
+            <div class="funnel-item total">
+                <span class="funnel-label">🔍 Total Scanned</span>
+                <span class="funnel-val">{{ filterStats.total_opportunities | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.orb_vwap_skip > 0">
+                <span class="funnel-label"><i class="fas fa-chart-bar"></i> ORB+VWAP Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.orb_vwap_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.stock_adr_skip > 0">
+                <span class="funnel-label"><i class="fas fa-percentage"></i> Stock ADR% Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.stock_adr_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.vwap_skip > 0">
+                <span class="funnel-label"><i class="fas fa-wave-square"></i> VWAP Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.vwap_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.adr_skip > 0">
+                <span class="funnel-label"><i class="fas fa-signal"></i> Nifty ADR Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.adr_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.pdh_pdl_skip > 0">
+                <span class="funnel-label"><i class="fas fa-level-up-alt"></i> PDH/PDL Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.pdh_pdl_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.body_skip > 0">
+                <span class="funnel-label"><i class="fas fa-grip-lines"></i> Weak Body Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.body_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.trend_skip > 0">
+                <span class="funnel-label"><i class="fas fa-arrow-up"></i> Trend Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.trend_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.rsi_skip > 0">
+                <span class="funnel-label"><i class="fas fa-sliders-h"></i> RSI Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.rsi_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.gap_skip > 0">
+                <span class="funnel-label"><i class="fas fa-expand-arrows-alt"></i> Gap Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.gap_skip | number }}</span>
+            </div>
+            <div class="funnel-item" *ngIf="filterStats.doji_skip > 0">
+                <span class="funnel-label"><i class="fas fa-minus"></i> Doji Blocked</span>
+                <span class="funnel-val skip">-{{ filterStats.doji_skip | number }}</span>
+            </div>
+            <div class="funnel-item entries">
+                <span class="funnel-label"><i class="fas fa-check-circle"></i> Entries Taken</span>
+                <span class="funnel-val green">{{ results.trades.length | number }}</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Empty State -->
+    <div class="welcome-panel" *ngIf="!results.summary.length && !isLoading && !error">
+        <div class="hero-content">
+            <i class="fas fa-chart-area hero-icon"></i>
+            <h2>ORB + VWAP Strategy Backtest</h2>
+            <p>Enable <strong>ORB + VWAP</strong> for high-conviction breakout entries, and the <strong>Stock ADR%</strong> gate to skip illiquid stocks. Run across the full Nifty 50 universe in one click.</p>
+            <div class="hero-pills">
+                <span class="pill green">✓ Opening Range Breakout</span>
+                <span class="pill blue">✓ VWAP Alignment</span>
+                <span class="pill orange">✓ Stock ADR% &gt; 0.8%</span>
+            </div>
+            <button class="btn-run lg" (click)="runBacktest()">Start Full Universe Scan</button>
+        </div>
+    </div>
+</div>

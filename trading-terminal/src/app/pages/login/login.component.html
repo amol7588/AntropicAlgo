@@ -1,0 +1,48 @@
+<div class="login-container">
+  <!-- Full-page Loader during checking -->
+  <div class="initial-checking" *ngIf="isCheckingAuth">
+    <div class="loader-orb"></div>
+    <p>Authenticating Trading Session...</p>
+    <div class="check-feedback" *ngIf="isCheckingAuth">
+      <button class="skip-btn" (click)="isCheckingAuth = false">
+        Proceed to Login Anyway
+      </button>
+    </div>
+  </div>
+
+  <div class="login-card" *ngIf="!isCheckingAuth">
+    <div class="brand">
+      <div class="logo-container">
+        <img src="/logo.png?v=8" alt="Hand of Grace Capital" class="login-logo">
+      </div>
+      <h1>Hand of Grace <span>Capital</span></h1>
+      <p>Precision Algorithmic Trading Terminal</p>
+    </div>
+
+    <div class="login-content">
+      <div class="broker-info">
+        <div class="fyers-badge">
+          <img src="https://fyers.in/wp-content/themes/fyers/assets/images/logo.svg" alt="Fyers">
+          <span>Official Partner</span>
+        </div>
+      </div>
+
+      <p class="instruction">Authenticate with your Fyers account to access the trading dashboard and live terminal.</p>
+
+      <button (click)="loginWithFyers()" class="login-btn" [disabled]="loading">
+        <span *ngIf="!loading">
+          <i class="fas fa-sign-in-alt"></i> Login with Fyers
+        </span>
+        <span *ngIf="loading" class="loader"></span>
+      </button>
+
+      <div class="status-message" *ngIf="error">
+        <i class="fas fa-exclamation-circle"></i> {{ error }}
+      </div>
+    </div>
+
+    <div class="login-footer">
+      <p>&copy; 2026 Hand of Grace Capital. Licensed for Professional Use.</p>
+    </div>
+  </div>
+</div>

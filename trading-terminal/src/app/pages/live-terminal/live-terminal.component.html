@@ -1,0 +1,622 @@
+<div class="terminal-layout">
+
+  <!-- ══════════════ HEADER ══════════════ -->
+  <header class="top-bar">
+    <div class="top-bar__brand">
+      <span class="top-bar__icon">⚡</span>
+      <div class="top-bar__info">
+        <span class="top-bar__title">SMC Live Trading Terminal</span>
+        <span class="top-bar__clock">{{ currentTime }}</span>
+      </div>
+    </div>
+
+    <div class="top-bar__center">
+      <!-- Spot Price Ticker -->
+      <div class="spot-ticker" [class.live]="isLive">
+        <span class="spot-ticker__label">{{ symbolLabel }}</span>
+        <span class="spot-ticker__price">{{ spotPrice | number:'1.2-2' }}</span>
+        <span class="spot-live-dot" [class.active]="isLive"></span>
+      </div>
+
+      <!-- Market Status -->
+      @if (marketStatus) {
+      <div class="market-badge" [class.open]="marketStatus.open" [class.closed]="!marketStatus.open">
+        <span class="market-badge__dot"></span>
+        <span>{{ marketStatus.open ? 'Market Open' : 'Market Closed' }}</span>
+        <span class="market-badge__time">{{ currentTime }}</span>
+      </div>
+      }
+    </div>
+
+    <div class="top-bar__actions">
+      <!-- Daily PnL -->
+      <div class="pnl-chip" [class.positive]="dailyPnl >= 0" [class.negative]="dailyPnl < 0">
+        <span class="pnl-chip__label">Daily P&L</span>
+        <span class="pnl-chip__value">{{ formatPnl(dailyPnl) }}</span>
+      </div>
+
+      <!-- Settings toggle -->
+      <button class="btn btn--icon" (click)="showSettings = !showSettings" title="Settings">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3" />
+          <path
+            d="M19.07 4.93A10 10 0 0 0 12 2a10 10 0 0 0-7.07 2.93M4.93 4.93A10 10 0 0 0 2 12a10 10 0 0 0 2.93 7.07M19.07 19.07A10 10 0 0 0 22 12a10 10 0 0 0-2.93-7.07M4.93 19.07A10 10 0 0 0 12 22a10 10 0 0 0 7.07-2.93" />
+        </svg>
+      </button>
+
+      <!-- Start / Stop -->
+      @if (!isLive) {
+      <button class="btn btn--start" (click)="startSession()" [disabled]="isStarting">
+        {{ isStarting ? 'Starting...' : '▶ Start Terminal' }}
+      </button>
+      } @else {
+      <button class="btn btn--stop" (click)="stopSession()" [disabled]="isStopping">
+        {{ isStopping ? 'Stopping...' : '■ Stop Terminal' }}
+      </button>
+      }
+
+      <!-- Logout -->
+      <button class="btn btn--icon btn--logout" (click)="logout()" title="Logout from Fyers">
+        <svg fill="currentColor" width="20" height="20" viewBox="0 0 24 24">
+          <path
+            d="M16 13v-2H7V8l-5 4 5 4v-3h9zM20 3h-9c-1.1 0-2 .9-2 2v4h2V5h9v14h-9v-4H9v4c0 1.1.9 2 2 2h9c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+
+  <!-- ══════════════ CONNECTION ERROR ══════════════ -->
+  @if (statusError) {
+  <div class="alert-banner alert-banner--error">
+    ⚠️ {{ statusError }} — Ensure the FastAPI backend is running on port 8000.
+  </div>
+  }
+
+  <!-- ══════════════ HALTED / DAY DONE BANNERS ══════════════ -->
+  @if (status?.is_daily_halted) {
+  <div class="alert-banner alert-banner--halted">
+    🚫 Daily Loss Limit Triggered — Terminal Halted.
+    <button class="btn btn--sm btn--outline-light" (click)="resetDailyGuard()">Reset Guard</button>
+  </div>
+  }
+  @if (status?.is_day_done && !status?.is_daily_halted) {
+  <div class="alert-banner alert-banner--info">
+    🏁 Trading day complete. Reset the daily guard to trade again tomorrow.
+    <button class="btn btn--sm btn--outline-light" (click)="resetDailyGuard()">Reset Guard</button>
+  </div>
+  }
+
+  <!-- ══════════════ SETTINGS PANEL ══════════════ -->
+  @if (showSettings) {
+  <aside class="settings-panel">
+    <div class="settings-panel__header">
+      <h2>⚙️ Session Parameters</h2>
+      <div style="display:flex; align-items:center; gap:0.5rem;">
+        @if (isLive && configSaveStatus === 'saving') {
+        <span style="font-size:0.7rem; color:#f59e0b; font-weight:600;">⏳ Saving…</span>
+        }
+        @if (isLive && configSaveStatus === 'saved') {
+        <span style="font-size:0.7rem; color:#22c55e; font-weight:600;">✅ Applied</span>
+        }
+        @if (isLive && configSaveStatus === '') {
+        <span style="font-size:0.7rem; color:#94a3b8;">🟢 Live — edits apply instantly</span>
+        }
+        <button class="btn btn--icon" (click)="showSettings = false">✕</button>
+      </div>
+    </div>
+    <div class="settings-panel__body">
+
+      <!-- Symbol & Resolution — require restart, keep disabled -->
+      <div class="settings-row">
+        <div class="form-group">
+          <label>Symbol <span style="font-size:0.65rem;color:#94a3b8;">(restart to change)</span></label>
+          <select [(ngModel)]="params.symbol" (change)="onSymbolChange()" [disabled]="isLive">
+            @for (s of symbols; track s.value) {
+            <option [value]="s.value">{{ s.label }}</option>
+            }
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Resolution <span style="font-size:0.65rem;color:#94a3b8;">(restart to change)</span></label>
+          <select [(ngModel)]="params.resolution" [disabled]="isLive">
+            @for (r of resolutions; track r.value) {
+            <option [value]="r.value">{{ r.label }}</option>
+            }
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Expiry</label>
+          <select [(ngModel)]="params.expiry" (ngModelChange)="onConfigChange()">
+            <option [value]="undefined">-- Auto --</option>
+            @for (e of expiries; track e.value) {
+            <option [value]="e.value">{{ e.label }}</option>
+            }
+          </select>
+        </div>
+      </div>
+
+      <!-- Trade Settings -->
+      <div class="settings-section-title">Trade Settings</div>
+      <div class="settings-row">
+        <div class="form-group">
+          <label>Quantity (Lots × Lot Size)</label>
+          <input type="number" [(ngModel)]="params.quantity" (ngModelChange)="onConfigChange()" min="1" />
+        </div>
+        <div class="form-group">
+          <label>Strike Offset (ITM pts)</label>
+          <input type="number" [(ngModel)]="params.strike_offset" (ngModelChange)="onConfigChange()" />
+        </div>
+        <div class="form-group">
+          <label>Delta Target</label>
+          <input type="number" [(ngModel)]="params.delta" (ngModelChange)="onConfigChange()" step="0.01" min="0"
+            max="1" />
+        </div>
+      </div>
+
+      <!-- Target / SL -->
+      <div class="settings-row">
+        <div class="form-group">
+          <label>Target (pts)</label>
+          <input type="number" [(ngModel)]="params.target" (ngModelChange)="onConfigChange()" />
+        </div>
+        <div class="form-group">
+          <label>Stop Loss (pts)</label>
+          <input type="number" [(ngModel)]="params.stop_loss" (ngModelChange)="onConfigChange()" />
+        </div>
+      </div>
+
+      <!-- Averaging -->
+      <div class="settings-section-title">Averaging</div>
+      <div class="settings-row">
+        <div class="form-group form-group--toggle">
+          <label>Enable Averaging</label>
+          <label class="toggle">
+            <input type="checkbox" [(ngModel)]="params.enable_averaging" (ngModelChange)="onConfigChange()" />
+            <span class="toggle__slider"></span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label>Avg Trigger (pts below entry)</label>
+          <input type="number" [(ngModel)]="params.avg_trigger" (ngModelChange)="onConfigChange()" />
+        </div>
+      </div>
+
+      <!-- Session Times -->
+      <div class="settings-section-title">Session Window</div>
+      <div class="settings-row">
+        <div class="form-group">
+          <label>Start Time</label>
+          <input type="time" [(ngModel)]="params.start_time" (ngModelChange)="onConfigChange()" />
+        </div>
+        <div class="form-group">
+          <label>End Time</label>
+          <input type="time" [(ngModel)]="params.end_time" (ngModelChange)="onConfigChange()" />
+        </div>
+        <div class="form-group">
+          <label>Signal Buffer (mins)</label>
+          <input type="number" [(ngModel)]="params.signal_buffer_mins" (ngModelChange)="onConfigChange()" min="0"
+            max="30" />
+        </div>
+      </div>
+
+      <!-- Order Type -->
+      <div class="settings-section-title">Order Execution</div>
+      <div class="settings-row">
+        <div class="form-group">
+          <label>Order Type</label>
+          <select [(ngModel)]="params.orderType" (ngModelChange)="onConfigChange()">
+            <option value="MARKET">MARKET</option>
+            <option value="LIMIT">LIMIT</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Product Type</label>
+          <select [(ngModel)]="params.productType" (ngModelChange)="onConfigChange()">
+            <option value="INTRADAY">INTRADAY</option>
+            <option value="CNC">CNC</option>
+            <option value="MARGIN">MARGIN</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Risk Management Section -->
+      <div class="settings-section-title">Risk Management</div>
+      @if (params) {
+      <div class="settings-row">
+        <div class="form-group">
+          <label>Max Loss Trades for Calculation</label>
+          <input type="number" [(ngModel)]="params.max_trade_limit" (ngModelChange)="onRiskParamChange()" min="1" />
+        </div>
+        <div class="form-group">
+          <label>Max Loss Points (Per Trade)</label>
+          <input type="number" [(ngModel)]="params.max_loss_points" (ngModelChange)="onRiskParamChange()" min="1" />
+        </div>
+      </div>
+
+      <div style="background: #ffffff; border: 1.5px solid #d0d7de; border-radius: 8px; padding: 1rem; margin: 1rem 0;">
+        <div style="display:flex; justify-content:space-between; font-weight: 600;">
+          <span>Per Trade Risk:</span>
+          <span style="color: #dc2626;">₹{{ (params.max_loss_points * params.quantity) | number:'1.0-0' }}</span>
+        </div>
+        <div
+          style="display:flex; justify-content:space-between; font-weight: 800; margin-top: 1rem; border-top: 1px solid #d0d7de; padding-top: 0.5rem;">
+          <span>Daily Max Risk:</span>
+          <span style="color: #dc2626;">₹{{ (params.max_loss_points * params.quantity * params.max_trade_limit) |
+            number:'1.0-0' }}</span>
+        </div>
+      </div>
+
+      <div class="form-group form-group--toggle">
+        <label>Enable Per-Trade Guard</label>
+        <label class="toggle">
+          <input type="checkbox" [(ngModel)]="params.enable_per_trade_max_loss" (ngModelChange)="onConfigChange()" />
+          <span class="toggle__slider"></span>
+        </label>
+      </div>
+
+      <div class="form-group form-group--toggle" style="margin-top: 0.5rem;">
+        <label>Enable Daily Guard</label>
+        <label class="toggle">
+          <input type="checkbox" [(ngModel)]="params.enable_daily_max_loss" (ngModelChange)="onConfigChange()" />
+          <span class="toggle__slider"></span>
+        </label>
+      </div>
+      }
+
+      <!-- Scanning Behaviour -->
+      <div class="settings-section-title">Scanning Behaviour</div>
+      <div class="settings-row">
+        <div class="form-group form-group--toggle">
+          <label>Halt Scanning When Trade Open</label>
+          <label class="toggle">
+            <input type="checkbox" [(ngModel)]="params.halt_scanning_when_open" (ngModelChange)="onConfigChange()" />
+            <span class="toggle__slider"></span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label>Min Hold Time (seconds)</label>
+          <input type="number" [(ngModel)]="params.min_hold_secs" (ngModelChange)="onConfigChange()" min="0" max="300" />
+        </div>
+      </div>
+
+    </div>
+  </aside>
+  }
+
+
+  <!-- ══════════════ MAIN BODY ══════════════ -->
+  <main class="main-content">
+
+    <!-- ── Current Signal Card ── -->
+    <section class="signal-card" [class.signal-card--bullish]="signalType === 'bullish'"
+      [class.signal-card--bearish]="signalType === 'bearish'" [class.signal-card--idle]="!currentSignal">
+      @if (currentSignal) {
+      <div class="signal-card__header">
+        <div class="signal-badge" [class]="getSignalClass(currentSignal.type)">
+          {{ currentSignal.type?.toUpperCase() }}
+        </div>
+        <div class="signal-outcome" [class]="getOutcomeClass(currentSignal.outcome)">
+          {{ currentSignal.outcome }}
+          @if (currentSignal.skip_reason) {
+          <div class="signal-skip-reason">{{ currentSignal.skip_reason }}</div>
+          }
+        </div>
+        <div class="signal-time">{{ currentSignal.entry_time }}</div>
+      </div>
+      <div class="signal-card__body">
+        <div class="signal-metric">
+          <span class="signal-metric__label">Entry</span>
+          <span class="signal-metric__val">{{ currentSignal.entry | number:'1.2-2' }}</span>
+        </div>
+        <div class="signal-metric">
+          <span class="signal-metric__label">Target</span>
+          <span class="signal-metric__val val--green">{{ currentSignal.target | number:'1.2-2' }}</span>
+        </div>
+        <div class="signal-metric">
+          <span class="signal-metric__label">Stop Loss</span>
+          <span class="signal-metric__val val--red">{{ currentSignal.sl | number:'1.2-2' }}</span>
+        </div>
+        @if (currentSignal.option_symbol) {
+        <div class="signal-metric">
+          <span class="signal-metric__label">Option</span>
+          <span class="signal-metric__val val--small">{{ currentSignal.option_symbol }}</span>
+        </div>
+        }
+        @if (currentSignal.option_entry) {
+        <div class="signal-metric">
+          <span class="signal-metric__label">Option Entry</span>
+          <span class="signal-metric__val">{{ currentSignal.option_entry | number:'1.2-2' }}</span>
+        </div>
+        }
+        @if (currentSignal.points !== undefined && currentSignal.points !== null) {
+        <div class="signal-metric">
+          <span class="signal-metric__label">Points</span>
+          <span class="signal-metric__val" [class.val--green]="currentSignal.points > 0"
+            [class.val--red]="currentSignal.points < 0">
+            {{ formatPnl(currentSignal.points) }}
+          </span>
+        </div>
+        }
+      </div>
+      } @else {
+      <div class="signal-card__idle">
+        <div class="signal-idle-icon">📡</div>
+        <div class="signal-idle-text">
+          {{ isLive ? 'Monitoring... Waiting for SMC signal' : 'Start the terminal to begin live scanning' }}
+        </div>
+      </div>
+      }
+    </section>
+
+    <!-- ── Stats Row ── -->
+    <div class="stats-row">
+      <div class="stat-card">
+        <div class="stat-card__label">Status</div>
+        <div class="stat-card__value stat-card__value--status">
+          <span class="status-dot" [class.live]="isLive" [class.halted]="status?.is_daily_halted"></span>
+          {{ isLive ? 'LIVE' : (status?.is_daily_halted ? 'HALTED' : 'STOPPED') }}
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">Session Start</div>
+        <div class="stat-card__value">{{ status?.monitor_start_time || '—' }}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">Last Update</div>
+        <div class="stat-card__value">{{ status?.last_update || '—' }}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">Open Positions</div>
+        <div class="stat-card__value">{{ livePositions.length }}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-card__label">Signals Today</div>
+        <div class="stat-card__value">{{ signalHistory.length }}</div>
+      </div>
+      <div class="stat-card" [class.pnl-pos]="dailyPnl >= 0" [class.pnl-neg]="dailyPnl < 0">
+        <div class="stat-card__label">Realized P&L</div>
+        <div class="stat-card__value">₹{{ formatPnl(dailyPnl) }}</div>
+      </div>
+    </div>
+
+    <!-- Status Message -->
+    <div class="status-msg" [class.live]="isLive">
+      <span class="status-msg__icon">{{ isLive ? '🟢' : '⚪' }}</span>
+      <span>{{ status?.status_message || 'Ready for Live SMC Trading...' }}</span>
+    </div>
+
+    <!-- ── Tabs ── -->
+    <div class="tab-bar">
+      <button class="tab-btn" [class.active]="selectedTab === 'terminal'" (click)="selectTab('terminal')">
+        📋 Terminal Log
+      </button>
+      <button class="tab-btn" [class.active]="selectedTab === 'chart'" (click)="selectTab('chart')">
+        📈 Chart
+      </button>
+      <button class="tab-btn" [class.active]="selectedTab === 'positions'" (click)="selectTab('positions')">
+        💼 Positions <span class="tab-badge" [class.active-badge]="livePositions.length > 0">{{ livePositions.length
+          }}</span>
+      </button>
+      <button class="tab-btn" [class.active]="selectedTab === 'signals'" (click)="selectTab('signals')">
+        📊 Signal History <span class="tab-badge">{{ signalHistory.length }}</span>
+      </button>
+      <button class="tab-btn" [class.active]="selectedTab === 'orders'" (click)="selectTab('orders')">
+        📝 Order Book
+      </button>
+    </div>
+
+    <!-- ── Tab Content ── -->
+    <div class="tab-content">
+
+      <!-- CHART TAB -->
+      @if (selectedTab === 'chart') {
+      <div class="chart-tab-container">
+        <!-- Chart date controls -->
+        <div class="chart-date-controls">
+          <div class="chart-ctrl-group">
+            <label class="chart-ctrl-label">From Date</label>
+            <input type="date" [(ngModel)]="chartDateFrom" (change)="loadChartData()" class="chart-date-input" />
+          </div>
+          <div class="chart-ctrl-group">
+            <label class="chart-ctrl-label">To Date</label>
+            <input type="date" [(ngModel)]="chartDateTo" (change)="loadChartData()" class="chart-date-input" />
+          </div>
+          <span class="chart-info-badge">📅 Candle data: configurable range</span>
+          <span class="chart-info-badge signal-today-badge">🎯 Signals: today only</span>
+          <button class="btn btn--sm btn--outline" (click)="loadChartData()" [disabled]="chartLoading">
+            {{ chartLoading ? '⏳ Loading...' : '🔄 Refresh Chart' }}
+          </button>
+        </div>
+
+        @if (chartError) {
+        <div class="chart-error-msg">⚠️ {{ chartError }}</div>
+        }
+
+        <!-- PriceChart Component — candles input drives rendering reactively -->
+        <app-price-chart [title]="symbolLabel + ' — ' + params.resolution + 'min'"
+          [subtitle]="'Signals: Today only · ' + chartDateFrom + ' to ' + chartDateTo" [resolution]="params.resolution"
+          [candles]="chartCandles" [signals]="chartSignals" [todaySignalsOnly]="true" [isLoading]="chartLoading"
+          [error]="chartError">
+        </app-price-chart>
+      </div>
+      }
+
+      <!-- TERMINAL LOG -->
+      @if (selectedTab === 'terminal') {
+      <div class="log-container">
+        @if (processLogs.length === 0) {
+        <div class="empty-state">No log messages yet. Start the terminal to see activity.</div>
+        } @else {
+        @for (log of processLogs; track $index) {
+        <div class="log-entry" [class.log-entry--error]="log.includes('❌') || log.includes('🚨')"
+          [class.log-entry--warn]="log.includes('⚠️')"
+          [class.log-entry--success]="log.includes('✅') || log.includes('🟢')"
+          [class.log-entry--info]="log.includes('📶') || log.includes('📊') || log.includes('🏁')"
+          [class.log-entry--entry]="log.includes('ENTRY') || log.includes('📶')"
+          [class.log-entry--exit]="log.includes('EXIT') || log.includes('📤')">
+          <span class="log-entry__text">{{ log }}</span>
+        </div>
+        }
+        }
+      </div>
+      }
+
+      <!-- POSITIONS -->
+      @if (selectedTab === 'positions') {
+      <div class="positions-container">
+        @if (livePositions.length === 0) {
+        <div class="empty-state">No open positions at the moment.</div>
+        } @else {
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Qty</th>
+              <th>Avg Price</th>
+              <th>LTP</th>
+              <th>Unrealized P&L</th>
+              <th>Side</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (pos of livePositions; track pos.symbol) {
+            <tr>
+              <td class="symbol-cell">{{ pos.symbol }}</td>
+              <td>{{ pos.netQty ?? pos.qty }}</td>
+              <td>{{ (pos.avg_price | number:'1.2-2') }}</td>
+              <td class="ltp-cell">{{ (pos.ltp | number:'1.2-2') }}</td>
+              <td [class.val--green]="getPositionPnl(pos) >= 0" [class.val--red]="getPositionPnl(pos) < 0">
+                ₹{{ getPositionPnl(pos) | number:'1.2-2' }}
+              </td>
+              <td>
+                <span class="badge" [class.badge--buy]="pos.side === 1" [class.badge--sell]="pos.side !== 1">
+                  {{ pos.side === 1 ? 'BUY' : 'SELL' }}
+                </span>
+              </td>
+              <td>
+                <button class="btn btn--danger btn--sm" (click)="forceExit(pos)">
+                  Force Exit
+                </button>
+              </td>
+            </tr>
+            }
+          </tbody>
+        </table>
+        }
+      </div>
+      }
+
+      <!-- SIGNAL HISTORY -->
+      @if (selectedTab === 'signals') {
+      <div class="signals-container">
+        @if (signalHistory.length === 0) {
+        <div class="empty-state">No signals detected yet for this session.</div>
+        } @else {
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Entry Time</th>
+              <th>Type</th>
+              <th>Outcome</th>
+              <th>Entry</th>
+              <th>Target</th>
+              <th>SL</th>
+              <th>Exit Time</th>
+              <th>Option</th>
+              <th>Opt Entry</th>
+              <th>Opt Exit</th>
+              <th>Points</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (sig of signalHistory; track $index) {
+            <tr [class]="getOutcomeClass(sig.outcome)">
+              <td>{{ sig.entry_time }}</td>
+              <td>
+                <span class="badge" [class.badge--bullish]="sig.type === 'bullish'"
+                  [class.badge--bearish]="sig.type === 'bearish'">
+                  {{ sig.type?.toUpperCase() }}
+                </span>
+              </td>
+              <td>
+                <span class="outcome-chip" [class]="getOutcomeClass(sig.outcome)"
+                  [title]="sig.skip_reason || ''">{{ sig.outcome }}</span>
+                @if (sig.skip_reason) {
+                <div class="signal-skip-reason">{{ sig.skip_reason }}</div>
+                }
+              </td>
+              <td>{{ sig.entry | number:'1.2-2' }}</td>
+              <td class="val--green">{{ sig.target | number:'1.2-2' }}</td>
+              <td class="val--red">{{ sig.sl | number:'1.2-2' }}</td>
+              <td>{{ sig.exit_time || '—' }}</td>
+              <td class="symbol-cell">{{ sig.option_symbol || '—' }}</td>
+              <td>{{ sig.option_entry ? (sig.option_entry | number:'1.2-2') : '—' }}</td>
+              <td>{{ sig.option_exit ? (sig.option_exit | number:'1.2-2') : '—' }}</td>
+              <td [class.val--green]="sig.points > 0" [class.val--red]="sig.points < 0">
+                {{ sig.points ? formatPnl(sig.points) : '—' }}
+              </td>
+            </tr>
+            }
+          </tbody>
+        </table>
+        }
+      </div>
+      }
+
+      <!-- ORDER BOOK -->
+      @if (selectedTab === 'orders') {
+      <div class="orders-container">
+        <div class="tab-action-bar">
+          <button class="btn btn--sm btn--outline" (click)="loadOrders()">🔄 Refresh Orders</button>
+        </div>
+        @if (orders.length === 0) {
+        <div class="empty-state">No orders found. Click Refresh to load from Fyers.</div>
+        } @else {
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Order ID</th>
+              <th>Symbol</th>
+              <th>Side</th>
+              <th>Qty</th>
+              <th>Type</th>
+              <th>Price</th>
+              <th>Status</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (ord of orders; track ord.id) {
+            <tr>
+              <td class="order-id">{{ ord.id }}</td>
+              <td class="symbol-cell">{{ ord.symbol }}</td>
+              <td>
+                <span class="badge" [class.badge--buy]="ord.side === 1" [class.badge--sell]="ord.side !== 1">
+                  {{ ord.side === 1 ? 'BUY' : 'SELL' }}
+                </span>
+              </td>
+              <td>{{ ord.qty }}</td>
+              <td>{{ ord.type === 1 ? 'LIMIT' : 'MARKET' }}</td>
+              <td>{{ ord.limitPrice ? (ord.limitPrice | number:'1.2-2') : 'MKT' }}</td>
+              <td>
+                <span class="order-status" [class.order-status--filled]="ord.status === 2"
+                  [class.order-status--rejected]="ord.status === 5">
+                  {{ ord.status === 2 ? 'FILLED' : ord.status === 5 ? 'REJECTED' : ord.status === 6 ? 'CANCELLED' :
+                  'PENDING' }}
+                </span>
+              </td>
+              <td>{{ ord.orderDateTime }}</td>
+            </tr>
+            }
+          </tbody>
+        </table>
+        }
+      </div>
+      }
+
+    </div>
+  </main>
+
+</div>

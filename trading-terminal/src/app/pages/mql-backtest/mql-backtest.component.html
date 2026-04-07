@@ -1,0 +1,408 @@
+<div class="terminal-layout">
+
+    <!-- ══════════════ HEADER ══════════════ -->
+    <header class="top-bar">
+        <div class="top-bar__brand">
+            <span class="top-bar__icon">📈</span>
+            <span class="top-bar__title">GOLD SMC Lab — MQL5 Edition</span>
+        </div>
+
+        <div class="top-bar__actions">
+            <!-- Download EA -->
+            <button class="btn btn--download" (click)="downloadEa()" title="Download MQL5 Expert Advisor">
+                ⬇ Download EA
+            </button>
+
+            <!-- Settings toggle -->
+            <button class="btn btn--icon" (click)="showSettings = !showSettings" title="Configure Backtest">
+                <svg fill="currentColor" width="20" height="20" viewBox="0 0 24 24">
+                    <path d="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"/>
+                </svg>
+            </button>
+
+            <!-- Logout -->
+            <button class="btn btn--icon btn--logout" (click)="logout()" title="Logout">
+                <svg fill="currentColor" width="20" height="20" viewBox="0 0 24 24">
+                    <path d="M16 13v-2H7V8l-5 4 5 4v-3h9zM20 3h-9c-1.1 0-2 .9-2 2v4h2V5h9v14h-9v-4H9v4c0 1.1.9 2 2 2h9c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/>
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- ══════════════ ERROR BANNER ══════════════ -->
+    @if (error) {
+    <div class="alert-banner alert-banner--error">
+        ⚠️ {{ error }}
+    </div>
+    }
+
+    <!-- ══════════════ SETTINGS PANEL ══════════════ -->
+    @if (showSettings) {
+    <aside class="settings-panel">
+        <div class="settings-panel__header">
+            <h2>⚙️ Backtest Parameters</h2>
+            <button class="btn btn--icon" (click)="showSettings = false">✕</button>
+        </div>
+        <div class="settings-panel__body">
+
+            <!-- Date Range -->
+            <div class="settings-section-title">Date Range</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>From</label>
+                    <input type="date" [(ngModel)]="params.date_from" />
+                </div>
+                <div class="form-group">
+                    <label>To</label>
+                    <input type="date" [(ngModel)]="params.date_to" />
+                </div>
+            </div>
+
+            <!-- Symbol & Resolution -->
+            <div class="settings-section-title">Instrument &amp; Timeframe</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Resolution</label>
+                    <select [(ngModel)]="params.resolution">
+                        @for (r of resolutions; track r.value) {
+                        <option [value]="r.value">{{ r.label }}</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Session Start</label>
+                    <input type="time" [(ngModel)]="params.start_time" />
+                </div>
+                <div class="form-group">
+                    <label>Session End</label>
+                    <input type="time" [(ngModel)]="params.end_time" />
+                </div>
+            </div>
+
+            <!-- Trade Strategy -->
+            <div class="settings-section-title">Strategy (XAUUSD Points)</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Target (pts)</label>
+                    <input type="number" [(ngModel)]="params.target" step="0.1" />
+                </div>
+                <div class="form-group">
+                    <label>Stop Loss (pts)</label>
+                    <input type="number" [(ngModel)]="params.stop_loss" step="0.1" />
+                </div>
+            </div>
+
+            <!-- Averaging -->
+            <div class="settings-section-title">Averaging</div>
+            <div class="settings-row">
+                <div class="form-group form-group--toggle">
+                    <label>Enable Averaging</label>
+                    <label class="toggle">
+                        <input type="checkbox" [(ngModel)]="params.enable_averaging" />
+                        <span class="toggle__slider"></span>
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label>Avg Trigger (pts)</label>
+                    <input type="number" [(ngModel)]="params.avg_trigger" step="0.1" />
+                </div>
+            </div>
+
+            <!-- Risk Controls -->
+            <div class="settings-section-title">Risk Controls</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Max Daily Loss ($)</label>
+                    <input type="number" [(ngModel)]="params.max_loss_points" />
+                </div>
+                <div class="form-group">
+                    <label>Max Trades/Day</label>
+                    <input type="number" [(ngModel)]="params.max_trade_limit" />
+                </div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group form-group--toggle">
+                    <label>Halt When Open</label>
+                    <label class="toggle">
+                        <input type="checkbox" [(ngModel)]="params.halt_scanning_when_open" />
+                        <span class="toggle__slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Lot size (MQL EA display only) -->
+            <div class="settings-section-title">Position Size (EA)</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Lot Size</label>
+                    <input type="number" [(ngModel)]="params.quantity" step="0.01" min="0.01" />
+                </div>
+            </div>
+
+        </div>
+        <div class="settings-panel__footer">
+            <button class="btn btn--primary btn--full" (click)="runBacktest()" [disabled]="isLoading">
+                {{ isLoading ? '⏳ Running...' : '⚡ Run Simulation' }}
+            </button>
+        </div>
+    </aside>
+    }
+
+    <!-- ══════════════ MAIN BODY ══════════════ -->
+    <main class="main-content">
+
+        <!-- ── Stats Grid ── -->
+        @if (results?.results?.performance) {
+        <div class="stats-grid fade-in">
+            <div class="stat-card">
+                <div class="stat-card__label">Total Trades</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.total_trades || 0 }}</div>
+            </div>
+            <div class="stat-card" [class.pos]="(results?.results?.performance?.total_points ?? 0) > 0"
+                [class.neg]="(results?.results?.performance?.total_points ?? 0) < 0">
+                <div class="stat-card__label">PnL Points</div>
+                <div class="stat-card__value">{{ formatPnl(results?.results?.performance?.total_points ?? 0) }}</div>
+            </div>
+            <div class="stat-card" [class.pos]="(results?.results?.performance?.cash_pl ?? 0) > 0"
+                [class.neg]="(results?.results?.performance?.cash_pl ?? 0) < 0">
+                <div class="stat-card__label">Net Cash P&amp;L</div>
+                <div class="stat-card__value">{{ formatPnl(results?.results?.performance?.cash_pl ?? 0) }}</div>
+            </div>
+            <div class="stat-card" [class.pos]="(results?.results?.performance?.roi ?? 0) > 0"
+                [class.neg]="(results?.results?.performance?.roi ?? 0) < 0">
+                <div class="stat-card__label">ROI (%)</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.roi || 0 }}%</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Win Rate</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.win_rate || 0 }}%</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Wins / Losses</div>
+                <div class="stat-card__value">
+                    <span class="val--green">{{ results?.results?.performance?.wins || 0 }}W</span>
+                    <span style="margin: 0 0.4rem; opacity: 0.3;">/</span>
+                    <span class="val--red">{{ results?.results?.performance?.losses || 0 }}L</span>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Avg pts / Trade</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.avg_per_trade || 0 }}</div>
+            </div>
+        </div>
+        }
+
+        <!-- ── Loading ── -->
+        @if (isLoading) {
+        <div class="loading-state">
+            <div class="loader"></div>
+            <div class="loading-text">Backtesting SMC Strategy...</div>
+            <div class="loading-sub">Fetching historical candles from {{ params.date_from }} to {{ params.date_to }}</div>
+        </div>
+        }
+
+        <!-- ── Results Panel with Tabs ── -->
+        <div class="fade-in" style="display: flex; flex-direction: column; gap: 1rem;">
+
+        <!-- ── TAB BAR ── -->
+        <div class="tabs-bar" style="margin-bottom: 1rem;">
+            <button class="tab-btn" [class.active]="activeTab === 'overview'"
+                (click)="switchTab('overview')">📊 Simulation</button>
+            <button class="tab-btn" [class.active]="activeTab === 'mt5'"
+                (click)="switchTab('mt5')">🤖 Live MT5</button>
+            <button class="tab-btn" [class.active]="activeTab === 'howto'"
+                (click)="switchTab('howto')">🚀 MT5 Guide</button>
+        </div>
+
+        <!-- ── Tab: Overview (Results) ── -->
+        @if (activeTab === 'overview') {
+            @if (results?.results?.trade_log) {
+                <div class="table-container fade-in">
+                    <div class="table-header">
+                        <h3>📜 Simulated Trades ({{ results?.results?.trade_log?.length }})</h3>
+                    </div>
+                    <div class="table-scroll">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Type</th>
+                                    <th>Entry Time</th>
+                                    <th>Exit Time</th>
+                                    <th>Entry</th>
+                                    <th>Exit</th>
+                                    <th>Averaged?</th>
+                                    <th>Points</th>
+                                    <th>Outcome</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @for (trade of results?.results?.trade_log; track $index) {
+                                <tr>
+                                    <td>
+                                        <span class="signal-badge" [class]="getSignalClass(trade.type)">
+                                            {{ trade.type | uppercase }}
+                                        </span>
+                                    </td>
+                                    <td>{{ trade.entry_time }}</td>
+                                    <td>{{ trade.exit_time || 'N/A' }}</td>
+                                    <td>{{ trade.entry | number:'1.2-2' }}</td>
+                                    <td>{{ trade.exit | number:'1.2-2' }}</td>
+                                    <td>
+                                        @if (trade.has_averaged) {
+                                        <span style="color: #f59e0b; font-weight: 600;">AVG @ {{ trade.avg_price | number:'1.2-2' }}</span>
+                                        } @else {
+                                        <span style="color: #475569;">—</span>
+                                        }
+                                    </td>
+                                    <td [class.val--green]="trade.points > 0" [class.val--red]="trade.points < 0">
+                                        {{ formatPnl(trade.points) }}
+                                    </td>
+                                    <td>
+                                        <span class="outcome-badge" [class]="getOutcomeClass(trade.outcome)">
+                                            {{ trade.outcome }}
+                                        </span>
+                                    </td>
+                                </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            } @else if (!isLoading) {
+                <div class="empty-state">
+                    <span class="empty-icon">⚡</span>
+                    <p>Configure your parameters and click <strong>Run Simulation</strong>.</p>
+                </div>
+            }
+        }
+
+        <!-- ── Tab: Live MT5 Terminal ── -->
+        @if (activeTab === 'mt5') {
+            <div class="fade-in" style="display: flex; flex-direction: column; gap: 1.25rem;">
+                
+                <!-- Connection Status -->
+                <div class="stat-card" style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                    <div style="display: flex; align-items: center; gap: 0.75rem;">
+                        <span class="status-dot" [class.active]="mt5Connected"></span>
+                        <span style="font-weight: 700; font-size: 0.9rem;">
+                            {{ mt5Connected ? 'Connected to MetaTrader 5' : 'MT5 Not Connected' }}
+                        </span>
+                        @if (isMt5Loading) { <span class="loader" style="width: 16px; height: 16px;"></span> }
+                    </div>
+                    <button class="btn btn--download btn--sm" (click)="reconnectMt5()">🔄 Reconnect</button>
+                </div>
+
+                @if (mt5Connected && mt5Account) {
+                    <!-- Account Summary Grid -->
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <div class="stat-card__label">Balance</div>
+                            <div class="stat-card__value">${{ mt5Account.balance | number:'1.2-2' }}</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-card__label">Equity</div>
+                            <div class="stat-card__value">${{ mt5Account.equity | number:'1.2-2' }}</div>
+                        </div>
+                        <div class="stat-card" [class.pos]="mt5Account.profit > 0" [class.neg]="mt5Account.profit < 0">
+                            <div class="stat-card__label">Open Profit</div>
+                            <div class="stat-card__value">{{ formatPnl(mt5Account.profit) }}</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-card__label">Margin / Free</div>
+                            <div class="stat-card__value" style="font-size: 0.9rem;">
+                                ${{ mt5Account.margin | number:'1.1-1' }} / ${{ mt5Account.margin_free | number:'1.1-1' }}
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Open Positions Table -->
+                    <div class="table-container">
+                        <div class="table-header">
+                            <h3>🛰️ Active MT5 Positions ({{ mt5Positions.length }})</h3>
+                        </div>
+                        <div class="table-scroll">
+                            <table class="data-table">
+                                <thead>
+                                    <tr>
+                                        <th>Ticket</th>
+                                        <th>Symbol</th>
+                                        <th>Type</th>
+                                        <th>Volume</th>
+                                        <th>Entry Price</th>
+                                        <th>Current</th>
+                                        <th>Profit ($)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @for (pos of mt5Positions; track pos.ticket) {
+                                    <tr>
+                                        <td>#{{ pos.ticket }}</td>
+                                        <td><strong>{{ pos.symbol }}</strong></td>
+                                        <td>
+                                            <span class="signal-badge" [class]="pos.type === 'BUY' ? 'signal-bullish' : 'signal-bearish'">
+                                                {{ pos.type }}
+                                            </span>
+                                        </td>
+                                        <td>{{ pos.volume | number:'1.2-2' }}</td>
+                                        <td>{{ pos.price_open | number:'1.2-5' }}</td>
+                                        <td>{{ pos.price_current | number:'1.2-5' }}</td>
+                                        <td [class.val--green]="pos.profit > 0" [class.val--red]="pos.profit < 0">
+                                            {{ formatPnl(pos.profit) }}
+                                        </td>
+                                    </tr>
+                                    }
+                                    @if (mt5Positions.length === 0) {
+                                    <tr>
+                                        <td colspan="7" style="text-align: center; padding: 2rem; color: #475569;">
+                                            No open positions in MT5.
+                                        </td>
+                                    </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                } @else if (!isMt5Loading) {
+                    <div class="empty-state">
+                        <span class="empty-icon">🔌</span>
+                        <p>MetaTrader 5 is not responding. Ensure MT5 is open on your PC.</p>
+                        <p style="font-size: 0.78rem;">The Python backend uses the MT5 terminal via the <code>MetaTrader5</code> library.</p>
+                    </div>
+                }
+            </div>
+        }
+
+        <!-- ── Tab: How To Use (MT5 Guide) ── -->
+        @if (activeTab === 'howto') {
+            <div class="howto-panel fade-in">
+                <div class="howto-step">
+                    <div class="howto-step__num">1</div>
+                    <div class="howto-step__body">
+                        <h4>Download the Expert Advisor</h4>
+                        <p>Click the <strong>⬇ Download EA</strong> button in the top bar.</p>
+                    </div>
+                </div>
+                <div class="howto-step">
+                    <div class="howto-step__num">2</div>
+                    <div class="howto-step__body">
+                        <h4>Copy to MetaTrader 5</h4>
+                        <p>In MT5, go to <strong>File → Open Data Folder → MQL5 → Experts</strong>.</p>
+                    </div>
+                </div>
+                <div class="howto-step">
+                    <div class="howto-step__num">3</div>
+                    <div class="howto-step__body">
+                        <h4>Compile and Attach</h4>
+                        <p>Compile in MetaEditor (F4) and drag the EA onto a <strong>XAUUSD</strong> chart.</p>
+                    </div>
+                </div>
+                <div class="code-block">{{ getMqlParams() }}</div>
+            </div>
+        }
+        </div>
+
+    </main>
+
+</div>

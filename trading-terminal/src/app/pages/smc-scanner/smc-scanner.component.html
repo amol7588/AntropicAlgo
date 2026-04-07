@@ -1,0 +1,70 @@
+<div class="scanner-container">
+  <header class="scanner-header">
+    <div class="header-left">
+      <h1>SMC <span class="accent">Nifty 100 Scanner</span></h1>
+      <p class="subtitle">Real-time Pattern Discovery: Smart Money Concepts</p>
+    </div>
+    
+    <div class="scanner-controls">
+      <div class="control-group">
+        <label>Timeframe</label>
+        <select [(ngModel)]="resolution" (change)="runScanner()">
+          <option *ngFor="let r of resolutions" [value]="r.value">{{ r.label }}</option>
+        </select>
+      </div>
+
+      <div class="refresh-status">
+        <div class="progress-ring">
+          <span class="countdown-val">{{ countdown }}s</span>
+        </div>
+        <button (click)="runScanner()" class="refresh-btn" [class.spinning]="loading">
+          <i class="refresh-icon">↻</i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="status-summary" *ngIf="lastUpdated">
+    <div class="loader-line" *ngIf="loading"></div>
+    <div class="summary-content">
+      <span class="label">Last Updated:</span>
+      <span class="value">{{ lastUpdated }}</span>
+      <span class="dot">●</span>
+      <span class="label">Universe:</span>
+      <span class="value">Nifty 100 (Equities)</span>
+      <span class="dot">●</span>
+      <span class="label">Signals:</span>
+      <span class="value accent">{{ signals.length }}</span>
+    </div>
+  </div>
+
+  <div class="no-signals" *ngIf="signals.length === 0 && !loading">
+    <div class="empty-icon">📜</div>
+    <h3>No Smart Money Patterns Found</h3>
+    <p>Searching for FVGs and BOS on current timeframe...</p>
+  </div>
+
+  <div class="signals-grid">
+    <div class="signal-card" *ngFor="let sig of signals" [ngClass]="getPatternClass(sig.pattern)">
+      <div class="card-header">
+        <div class="symbol-info">
+          <h2 class="symbol-name">{{ sig.symbol.replace('NSE:', '').replace('-EQ', '') }}</h2>
+          <span class="ltp">₹{{ sig.ltp }}</span>
+        </div>
+        <div class="time-badge">{{ sig.time }}</div>
+      </div>
+      
+      <div class="pattern-badge-row">
+        <span class="pattern-name" [ngClass]="getPatternClass(sig.pattern)">{{ sig.pattern }}</span>
+        <span class="strength-badge" [class.high]="sig.strength === 'High'">{{ sig.strength }} Strength</span>
+      </div>
+
+      <div class="price-range-label">Price Range / Trigger:</div>
+      <div class="price-range-value">{{ sig.price_range }}</div>
+
+      <div class="card-footer">
+        <button class="view-chart-btn">View Chart</button>
+      </div>
+    </div>
+  </div>
+</div>

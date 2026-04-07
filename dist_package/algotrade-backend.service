@@ -1,0 +1,39 @@
+[Unit]
+Description=AlgoTrade FastAPI Backend (gunicorn + uvicorn workers)
+Documentation=https://github.com/amol7588/AlgoTrade_New
+After=network.target
+
+[Service]
+# ── Identity ────────────────────────────────────────────────────────────────
+# Change 'ubuntu' to the OS user that owns the project directory
+User=ubuntu
+Group=ubuntu
+
+# ── Working directory ────────────────────────────────────────────────────────
+WorkingDirectory=/home/ubuntu/AlgoTrade/backend_ws
+
+# ── Environment ──────────────────────────────────────────────────────────────
+EnvironmentFile=/home/ubuntu/AlgoTrade/backend_ws/.env
+
+# ── Start command ─────────────────────────────────────────────────────────────
+# Uses the project virtualenv at /home/ubuntu/AlgoTrade/venv/
+ExecStart=/home/ubuntu/AlgoTrade/venv/bin/gunicorn \
+    -c /home/ubuntu/AlgoTrade/backend_ws/gunicorn.conf.py \
+    main:app
+
+# ── Restart policy ───────────────────────────────────────────────────────────
+Restart=always
+RestartSec=10
+StartLimitInterval=60
+StartLimitBurst=3
+
+# ── Logging ──────────────────────────────────────────────────────────────────
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=algotrade
+
+# ── Resource limits ───────────────────────────────────────────────────────────
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

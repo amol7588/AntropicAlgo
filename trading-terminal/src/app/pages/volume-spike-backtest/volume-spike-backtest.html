@@ -1,0 +1,159 @@
+<div class="backtest-container">
+  <div class="backtest-header">
+    <h1>Volume Spike <span class="accent">Backtester</span></h1>
+    <p>Simulate institution-driven volume breakouts over historical data</p>
+  </div>
+
+  <div class="backtest-layout">
+    <!-- Configuration Panel -->
+    <div class="config-panel card">
+      <div class="panel-header">Strategy Configuration</div>
+      
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Symbol</label>
+          <select [(ngModel)]="params.symbol">
+            <option value="ALL">All Nifty 50</option>
+            <option *ngFor="let s of symbols" [value]="s">
+              {{ s.replace('NSE:', '').replace('-EQ', '') }}
+            </option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Timeframe</label>
+          <select [(ngModel)]="params.resolution">
+            <option value="1">1 Minute</option>
+            <option value="5">5 Minutes</option>
+            <option value="15">15 Minutes</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Lookback Days</label>
+          <input type="number" [(ngModel)]="params.lookback_days">
+        </div>
+
+        <div class="form-group">
+          <label>Vol Lookback (Candles)</label>
+          <input type="number" [(ngModel)]="params.lookback_candles">
+        </div>
+
+        <div class="form-group">
+          <label>Risk Per Trade (₹)</label>
+          <input type="number" [(ngModel)]="params.risk_per_trade">
+        </div>
+
+        <div class="form-group">
+          <label>RR Ratio</label>
+          <input type="number" step="0.1" [(ngModel)]="params.rr_ratio">
+        </div>
+
+        <div class="form-group checkbox-group">
+          <label><input type="checkbox" [(ngModel)]="params.vwap_filter"> VWAP Filter</label>
+          <label><input type="checkbox" [(ngModel)]="params.rsi_filter"> RSI Filter</label>
+        </div>
+
+        <div class="form-group" *ngIf="params.rsi_filter">
+          <label>RSI Buy Above</label>
+          <input type="number" [(ngModel)]="params.rsi_buy_above">
+        </div>
+
+        <div class="form-group" *ngIf="params.rsi_filter">
+          <label>RSI Sell Below</label>
+          <input type="number" [(ngModel)]="params.rsi_sell_below">
+        </div>
+      </div>
+
+      <button class="run-btn" [class.loading]="loading" (click)="runBacktest()" [disabled]="loading">
+        {{ loading ? 'Running Simulation...' : 'Generate Backtest' }}
+      </button>
+    </div>
+
+    <!-- Results Display -->
+    <div class="results-panel card" *ngIf="results || loading">
+      <div class="loader" *ngIf="loading">
+        <div class="spinner"></div>
+        <p>Crunching institutional volume clusters...</p>
+      </div>
+
+      <div class="results-content" *ngIf="results && !loading">
+        <div class="perf-stats">
+          <div class="stat-card">
+            <span class="stat-label">Total P&L</span>
+            <span class="stat-val" [class.profit]="getTotalPnL() > 0" [class.loss]="getTotalPnL() < 0">
+              ₹{{ getTotalPnL() | number:'1.2-2' }}
+            </span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Total Trades</span>
+            <span class="stat-val">{{ getTotalTrades() }}</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Avg Win Rate</span>
+            <span class="stat-val">{{ getAvgWinRate() | number:'1.1-1' }}%</span>
+          </div>
+        </div>
+
+        <div class="results-tabs">
+          <button (click)="activeTab = 'summary'" [class.active]="activeTab === 'summary'">Summary</button>
+          <button (click)="activeTab = 'trades'" [class.active]="activeTab === 'trades'">Trade Log</button>
+        </div>
+
+        <div class="tab-content">
+          <div class="summary-tab" *ngIf="activeTab === 'summary'">
+            <table class="results-table">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Trades</th>
+                  <th>Win Rate</th>
+                  <th>Net P&L</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr *ngFor="let s of results.summary">
+                  <td>{{ s.symbol.replace('NSE:', '').replace('-EQ', '') }}</td>
+                  <td>{{ s.trades }}</td>
+                  <td>{{ s.win_rate | number:'1.1-1' }}%</td>
+                  <td [class.profit]="s.pnl > 0" [class.loss]="s.pnl < 0">
+                    ₹{{ s.pnl | number:'1.2-2' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="trades-tab" *ngIf="activeTab === 'trades'">
+            <table class="results-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Symbol</th>
+                  <th>Type</th>
+                  <th>Outcome</th>
+                  <th>Entry</th>
+                  <th>Exit</th>
+                  <th>P&L</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr *ngFor="let t of results.trades">
+                  <td>{{ t.entry_time | date:'MMM d, HH:mm' }}</td>
+                  <td>{{ t.symbol.replace('NSE:', '').replace('-EQ', '') }}</td>
+                  <td><span class="badge" [class.bullish]="t.type === 'bullish'">{{ t.type }}</span></td>
+                  <td><span class="badge" [class.win]="t.outcome === 'WIN'" [class.lost]="t.outcome === 'LOSS'">{{ t.outcome }}</span></td>
+                  <td>{{ t.entry_price }}</td>
+                  <td>{{ t.exit_price }}</td>
+                  <td [class.profit]="t.pnl > 0" [class.loss]="t.pnl < 0">
+                    {{ t.pnl | number:'1.2-2' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

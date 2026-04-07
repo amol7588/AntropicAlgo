@@ -1,0 +1,242 @@
+<div class="terminal-layout">
+
+    <!-- ══════════════ HEADER ══════════════ -->
+    <header class="top-bar">
+        <div class="top-bar__brand">
+            <span class="top-bar__icon">📡</span>
+            <span class="top-bar__title">Live Engine V2</span>
+            <span class="engine-badge" [class.engine-badge--live]="isLive" [class.engine-badge--off]="!isLive">
+                {{ isLive ? '🟢 LIVE' : '⚫ OFFLINE' }}
+            </span>
+        </div>
+
+        <div class="top-bar__center">
+            @if (isLive) {
+            <span class="pulse-info">Next pulse in <strong>{{ countdown }}s</strong></span>
+            }
+            @if (lastPulseAt) { <span class="pulse-ts">Last: {{ lastPulseAt }}</span> }
+        </div>
+
+        <div class="top-bar__actions">
+
+            @if (!isLive) {
+            <button class="btn btn--start" (click)="showSettings = true" [disabled]="isStarting">
+                ⚙️ Configure & Start
+            </button>
+            } @else {
+            <button class="btn btn--sm" (click)="pulse()">🔄 Pulse Now</button>
+            <button class="btn btn--danger" (click)="stopEngine()" [disabled]="isStopping">
+                {{ isStopping ? 'Stopping…' : '⏹ Stop Engine' }}
+            </button>
+            }
+
+            <button class="btn btn--icon" (click)="showSettings = !showSettings" title="Settings">
+                <svg fill="currentColor" width="18" height="18" viewBox="0 0 24 24">
+                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z" />
+                </svg>
+            </button>
+
+            <button class="btn btn--icon btn--logout" (click)="logout()" title="Logout">
+                <svg fill="currentColor" width="18" height="18" viewBox="0 0 24 24">
+                    <path d="M16 13v-2H7V8l-5 4 5 4v-3h9zM20 3h-9c-1.1 0-2 .9-2 2v4h2V5h9v14h-9v-4H9v4c0 1.1.9 2 2 2h9c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- ══════════════ ERROR ══════════════ -->
+    @if (error) { <div class="alert-banner alert-banner--error">⚠️ {{ error }}</div> }
+
+    <!-- ══════════════ SETTINGS PANEL ══════════════ -->
+    @if (showSettings) {
+    <aside class="settings-panel">
+        <div class="settings-panel__header">
+            <h2>⚙️ Engine V2 Parameters</h2>
+            <button class="btn btn--icon" (click)="showSettings = false">✕</button>
+        </div>
+        <div class="settings-panel__body">
+
+            <div class="settings-section-title">Asset & Session</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Symbol</label>
+                    <select [(ngModel)]="params.symbol">
+                        @for (s of symbols; track s.value) { <option [value]="s.value">{{ s.label }}</option> }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Resolution</label>
+                    <select [(ngModel)]="params.resolution">
+                        @for (r of resolutions; track r.value) { <option [value]="r.value">{{ r.label }}</option> }
+                    </select>
+                </div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group"><label>Start (IST)</label><input type="time" [(ngModel)]="params.start_time" /></div>
+                <div class="form-group"><label>End (IST)</label><input type="time" [(ngModel)]="params.end_time" /></div>
+                <div class="form-group"><label>Buffer Mins</label><input type="number" [(ngModel)]="params.signal_buffer_mins" /></div>
+            </div>
+
+            <div class="settings-section-title">Trade Settings</div>
+            <div class="settings-row">
+                <div class="form-group"><label>Quantity</label><input type="number" [(ngModel)]="params.quantity" min="1" /></div>
+                <div class="form-group"><label>Strike Offset</label><input type="number" [(ngModel)]="params.strike_offset" /></div>
+                <div class="form-group"><label>Delta</label><input type="number" [(ngModel)]="params.delta" step="0.01" /></div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group"><label>Target (pts)</label><input type="number" [(ngModel)]="params.target" /></div>
+                <div class="form-group"><label>Stop Loss (pts)</label><input type="number" [(ngModel)]="params.stop_loss" /></div>
+            </div>
+
+            <div class="settings-section-title">Averaging</div>
+            <div class="settings-row">
+                <div class="form-group form-group--toggle">
+                    <label>Enable Averaging</label>
+                    <label class="toggle"><input type="checkbox" [(ngModel)]="params.enable_averaging" /><span class="toggle__slider"></span></label>
+                </div>
+                <div class="form-group"><label>Avg Trigger (pts)</label><input type="number" [(ngModel)]="params.avg_trigger" /></div>
+            </div>
+
+            <div class="settings-section-title">Risk Controls</div>
+            <div class="settings-row">
+                <div class="form-group"><label>Max Loss Points</label><input type="number" [(ngModel)]="params.max_loss_points" /></div>
+                <div class="form-group"><label>Max Trade Limit</label><input type="number" [(ngModel)]="params.max_trade_limit" /></div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group form-group--toggle" style="gap:0.5rem;">
+                    <label>Halt When Open</label>
+                    <label class="toggle"><input type="checkbox" [(ngModel)]="params.halt_scanning_when_open" /><span class="toggle__slider"></span></label>
+                </div>
+                <div class="form-group form-group--toggle" style="gap:0.5rem;">
+                    <label>Per-Trade Guard</label>
+                    <label class="toggle"><input type="checkbox" [(ngModel)]="params.enable_per_trade_max_loss" /><span class="toggle__slider"></span></label>
+                </div>
+                <div class="form-group form-group--toggle" style="gap:0.5rem;">
+                    <label>Daily Guard</label>
+                    <label class="toggle"><input type="checkbox" [(ngModel)]="params.enable_daily_max_loss" /><span class="toggle__slider"></span></label>
+                </div>
+            </div>
+
+            <div class="settings-panel__footer">
+                <button class="btn btn--start btn--full" (click)="startEngine()" [disabled]="isStarting">
+                    {{ isStarting ? '⏳ Starting…' : '🚀 Start Live Engine V2' }}
+                </button>
+            </div>
+        </div>
+    </aside>
+    }
+
+    <!-- ══════════════ MAIN BODY ══════════════ -->
+    <main class="main-content">
+
+        <!-- ── Summary Stats ── -->
+        @if (status) {
+        <div class="stats-grid">
+            <div class="stat-card" [class]="getPnlClass(status.daily_realized_pnl || 0)">
+                <div class="stat-card__label">Daily Realized P&L</div>
+                <div class="stat-card__value">₹{{ formatPnl(status.daily_realized_pnl || 0) }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Spot Price</div>
+                <div class="stat-card__value">{{ status.live_spot_price ? (status.live_spot_price | number:'1.2-2') : '—' }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Open Positions</div>
+                <div class="stat-card__value">{{ status.live_positions?.length || 0 }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Signals Today</div>
+                <div class="stat-card__value">{{ status.signal_history?.length || 0 }}</div>
+            </div>
+            <div class="stat-card" [class.neg]="status.is_daily_halted">
+                <div class="stat-card__label">Daily Guard</div>
+                <div class="stat-card__value">{{ status.is_daily_halted ? '🔴 Halted' : '🟢 Active' }}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-card__label">Engine Status</div>
+                <div class="stat-card__value" style="font-size:0.85rem;">{{ status.status_message || '—' }}</div>
+            </div>
+        </div>
+
+        <!-- ── Daily halt reset ── -->
+        @if (status.is_daily_halted) {
+        <div class="alert-banner alert-banner--warn">
+            🔴 Daily loss limit hit — engine halted.
+            <button class="btn btn--sm" (click)="resetDailyGuard()" style="margin-left:1rem;">Reset Guard</button>
+        </div>
+        }
+
+        <!-- ── Open Positions ── -->
+        @if (status.live_positions?.length) {
+        <div class="table-container">
+            <div class="table-header"><h3>📂 Open Positions ({{ status.live_positions.length }})</h3></div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr>
+                        <th>Symbol</th><th>Side</th><th>Qty</th><th>Avg Price</th><th>LTP</th><th>Target</th><th>SL</th><th>Action</th>
+                    </tr></thead>
+                    <tbody>
+                        @for (pos of status.live_positions; track $index) {
+                        <tr>
+                            <td>{{ pos.symbol }}</td>
+                            <td><span class="signal-badge" [class.signal-bullish]="pos.is_buy" [class.signal-bearish]="!pos.is_buy">{{ pos.is_buy ? 'BUY' : 'SELL' }}</span></td>
+                            <td>{{ pos.qty }}</td>
+                            <td>{{ pos.avg_price | number:'1.2-2' }}</td>
+                            <td>{{ pos.ltp | number:'1.2-2' }}</td>
+                            <td class="val--green">{{ pos.target | number:'1.2-2' }}</td>
+                            <td class="val--red">{{ pos.sl | number:'1.2-2' }}</td>
+                            <td><button class="btn btn--danger btn--xs" (click)="forceExit(pos)">🚪 Exit</button></td>
+                        </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        }
+
+        <!-- ── Signal History ── -->
+        @if (status.signal_history?.length) {
+        <div class="table-container">
+            <div class="table-header"><h3>📜 Signal History ({{ status.signal_history.length }})</h3></div>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>Time</th><th>Type</th><th>Status</th><th>Entry</th><th>Exit</th><th>Points</th></tr></thead>
+                    <tbody>
+                        @for (sig of status.signal_history; track $index) {
+                        <tr>
+                            <td>{{ sig.signal_time || sig.time }}</td>
+                            <td><span class="signal-badge" [class.signal-bullish]="sig.type==='bullish'" [class.signal-bearish]="sig.type==='bearish'">{{ sig.type | uppercase }}</span></td>
+                            <td><span class="outcome-badge" [class.outcome-win]="sig.status?.includes('WIN')" [class.outcome-loss]="sig.status?.includes('LOSS')">{{ sig.status || sig.outcome }}</span></td>
+                            <td>{{ sig.entry | number:'1.2-2' }}</td>
+                            <td>{{ sig.exit ? (sig.exit | number:'1.2-2') : '—' }}</td>
+                            <td [class.val--green]="sig.points > 0" [class.val--red]="sig.points < 0">{{ sig.points != null ? formatPnl(sig.points) : '—' }}</td>
+                        </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        }
+
+        <!-- ── Process Logs ── -->
+        @if (status.process_logs?.length) {
+        <div class="logs-panel">
+            <div class="logs-panel__header">📋 Engine Logs</div>
+            <div class="logs-panel__body">
+                @for (log of status.process_logs | slice:0:80; track $index) {
+                <div class="log-line">{{ truncateLog(log) }}</div>
+                }
+            </div>
+        </div>
+        }
+
+        } @else {
+        <!-- ── Empty State ── -->
+        <div class="empty-state">
+            <span class="empty-icon">📡</span>
+            <p>Engine V2 is not running.</p>
+            <button class="btn btn--start" (click)="showSettings = true">⚙️ Configure & Start</button>
+        </div>
+        }
+    </main>
+</div>

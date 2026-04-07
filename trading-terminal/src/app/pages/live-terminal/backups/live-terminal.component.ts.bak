@@ -1,0 +1,433 @@
+import {
+    Component,
+    OnInit,
+    OnDestroy,
+    ChangeDetectorRef,
+    inject
+} from '@angular/core';
+import { CommonModule, DecimalPipe } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { TradingApiService, LiveStatus, StartSessionPayload } from '../../services/trading-api.service';
+import { interval, Subject, Subscription } from 'rxjs';
+import { debounceTime, switchMap, takeUntil } from 'rxjs/operators';
+import { Router } from '@angular/router';
+
+@Component({
+    selector: 'app-live-terminal',
+    standalone: true,
+    imports: [CommonModule, FormsModule, DecimalPipe],
+    templateUrl: './live-terminal.component.html',
+    styleUrls: ['./live-terminal.component.scss']
+})
+export class LiveTerminalComponent implements OnInit, OnDestroy {
+    public api = inject(TradingApiService);
+    public cdr = inject(ChangeDetectorRef);
+    public router = inject(Router);
+
+    // ── State ──────────────────────────────────────────────────────────────────
+    status: LiveStatus | null = null;
+    marketStatus: { open: boolean; message: string; time: string } | null = null;
+    isLoading = false;
+
+    get symbolLabel(): string {
+        const parts = this.params.symbol.split(':');
+        const right = parts[1] ?? 'NIFTY';
+        return right.split('-')[0] ?? right;
+    }
+    isStarting = false;
+    isStopping = false;
+    statusError = '';
+    orders: any[] = [];
+    expiries: { label: string; value: number }[] = [];
+    selectedTab: 'terminal' | 'positions' | 'signals' | 'orders' = 'terminal';
+
+    // Settings panel
+    showSettings = false;
+    /** 'saved' | 'saving' | '' — shown in settings header while live */
+    configSaveStatus: 'saved' | 'saving' | '' = '';
+    private configChange$ = new Subject<void>();
+
+    // Parameters (mirroring backend SmcBacktestRequest + LiveTradingEngine config)
+    params: StartSessionPayload = {
+        // ── Strategy ──────────────────────────────────────
+        symbol: 'NSE:NIFTY50-INDEX',
+        resolution: '5',
+        quantity: 65,
+        delta: 0.60,
+        target: 20,
+        stop_loss: 40,
+        avg_trigger: 20,
+        avg_sl: 20,
+        strike_offset: 100,
+        start_time: '09:15',
+        end_time: '14:30',
+        enable_averaging: true,
+        signal_buffer_mins: 5,
+        // ── Order Execution ───────────────────────────────
+        expiry: undefined,
+        orderType: 'MARKET',
+        productType: 'INTRADAY',
+        // ── Risk Controls ─────────────────────────────────
+        max_loss_points: 30,
+        max_trade_limit: 2,
+        enable_per_trade_max_loss: true,
+        enable_daily_max_loss: true,
+        // ── Scanning Behaviour ────────────────────────────
+        halt_scanning_when_open: true,
+    };
+
+    // ── Polling ────────────────────────────────────────────────────────────────
+    /** destroy$ is completed in ngOnDestroy to cancel the WS reconnect timer */
+    private destroy$ = new Subject<void>();
+    private pollSub?: Subscription;   // WebSocket status subscription
+    private marketSub?: Subscription;
+    private fastSpotSub?: Subscription;
+
+    // ── Symbols ────────────────────────────────────────────────────────────────
+    symbols = [
+        { label: 'Nifty 50', value: 'NSE:NIFTY50-INDEX' },
+        { label: 'Bank Nifty', value: 'NSE:NIFTYBANK-INDEX' },
+        { label: 'Fin Nifty', value: 'NSE:NIFTYFIN-INDEX' },
+        { label: 'Sensex', value: 'BSE:SENSEX-INDEX' },
+    ];
+
+    resolutions = [
+        { label: '1 Min', value: '1' },
+        { label: '3 Min', value: '3' },
+        { label: '5 Min', value: '5' },
+        { label: '10 Min', value: '10' },
+        { label: '15 Min', value: '15' },
+        { label: '30 Min', value: '30' },
+    ];
+
+    get isLive(): boolean {
+        return this.status?.is_live ?? false;
+    }
+
+    get spotPrice(): number {
+        return this.status?.live_spot_price ?? 0;
+    }
+
+    get dailyPnl(): number {
+        return this.status?.daily_realized_pnl ?? 0;
+    }
+
+    get livePositions(): any[] {
+        return this.status?.live_positions ?? [];
+    }
+
+    get signalHistory(): any[] {
+        return this.status?.signal_history ?? [];
+    }
+
+    get processLogs(): string[] {
+        return this.status?.process_logs ?? [];
+    }
+
+    get currentSignal(): any | null {
+        return this.status?.current_signal ?? null;
+    }
+
+    get signalType(): string {
+        return this.currentSignal?.type ?? '';
+    }
+
+    get signalOutcome(): string {
+        return this.currentSignal?.outcome ?? '';
+    }
+
+    ngOnInit() {
+        this.startPolling();
+        this.pollMarketStatus();
+        this.loadExpiries();
+        this.loadInitialSpotPrice();
+        this.startFastSpotPolling();
+
+        // Debounced live config push — fires 600ms after last change while session is active
+        this.configChange$.pipe(
+            debounceTime(600),
+            takeUntil(this.destroy$)
+        ).subscribe(() => {
+            if (!this.isLive) return;
+            this.configSaveStatus = 'saving';
+            this.api.updateConfig(this.params).subscribe({
+                next: () => {
+                    this.configSaveStatus = 'saved';
+                    setTimeout(() => { this.configSaveStatus = ''; this.cdr.detectChanges(); }, 2000);
+                    this.cdr.detectChanges();
+                },
+                error: () => {
+                    this.configSaveStatus = '';
+                    this.cdr.detectChanges();
+                }
+            });
+        });
+    }
+
+    private loadInitialSpotPrice() {
+        // BUG-11: only write spot if fastSpotPolling hasn't already set it
+        if (this.status?.live_spot_price) return;
+        const symbol = this.params?.symbol || 'NSE:NIFTY50-INDEX';
+        this.api.getSpotPrice(symbol).subscribe({
+            next: (res) => {
+                if (res.success && res.lp && !this.status?.live_spot_price) {
+                    if (!this.status) {
+                        this.status = { live_spot_price: res.lp } as any;
+                    } else {
+                        this.status.live_spot_price = res.lp;
+                    }
+                    this.cdr.detectChanges();
+                }
+            }
+        });
+    }
+
+    private startFastSpotPolling() {
+        // BUG-06: Only fire REST calls when the terminal is live.
+        // Previously polled unconditionally (3 600 calls/hour when idle).
+        const INTERVAL_MS = 1000;
+        let lastCall = 0;
+
+        this.fastSpotSub = this.destroy$.pipe(
+            // We drive the interval ourselves so we can filter cheaply
+        ).subscribe();  // placeholder teardown via destroy$
+
+        // Use setInterval so we can gate on is_live at call time
+        const handle = setInterval(() => {
+            if (!this.status?.is_live) return;  // skip when idle
+            const symbol = this.params?.symbol || 'NSE:NIFTY50-INDEX';
+            this.api.getSpotPrice(symbol).subscribe({
+                next: (res) => {
+                    if (res.success && res.lp) {
+                        if (!this.status) {
+                            this.status = { live_spot_price: res.lp } as any;
+                        } else {
+                            this.status.live_spot_price = res.lp;
+                        }
+                        this.cdr.detectChanges();
+                    }
+                }
+            });
+        }, INTERVAL_MS);
+
+        // Cancel when component is destroyed
+        this.destroy$.subscribe({ complete: () => clearInterval(handle) });
+    }
+
+    ngOnDestroy() {
+        this.destroy$.next();
+        this.destroy$.complete();
+        this.pollSub?.unsubscribe();
+        this.marketSub?.unsubscribe();
+        this.fastSpotSub?.unsubscribe();
+    }
+
+    private startPolling() {
+        // Use WebSocket push (server sends status every ~1 s) instead of REST polling.
+        // Falls back gracefully: if the WS endpoint is unavailable, status stays null.
+        this.pollSub = this.api.getStatusWS(this.destroy$).subscribe({
+            next: (res) => {
+                const newStatus = res.status;
+
+                // BUG-10 FIX: Merge new process logs instead of overwriting
+                if (this.status && this.status.process_logs && newStatus.process_logs) {
+                    // Newest logs are at the front of the array from backend
+                    newStatus.process_logs = [...newStatus.process_logs, ...this.status.process_logs].slice(0, 100);
+                }
+
+                // Preserve the fetched spot price if the backend engine is idle or hasn't received a tick yet
+                if (!newStatus.live_spot_price && this.status?.live_spot_price) {
+                    newStatus.live_spot_price = this.status.live_spot_price;
+                }
+                this.status = newStatus;
+                this.statusError = '';
+                this.cdr.detectChanges();
+            },
+            error: () => {
+                this.statusError = 'Cannot connect to backend.';
+                this.cdr.detectChanges();
+            }
+        });
+    }
+
+    private pollMarketStatus() {
+        this.api.getMarketStatus().subscribe(r => {
+            this.marketStatus = r;
+        });
+        // Poll market status and time every 1 second instead of 60 seconds
+        this.marketSub = interval(1000).pipe(
+            switchMap(() => this.api.getMarketStatus())
+        ).subscribe(r => {
+            this.marketStatus = r;
+            this.cdr.detectChanges();
+        });
+    }
+
+    loadExpiries() {
+        this.api.getExpiries(this.params.symbol).subscribe({
+            next: (r) => {
+                this.expiries = r.expiries.map((ts) => {
+                    const d = new Date(ts * 1000);
+                    const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                    return { label, value: ts };
+                });
+                if (this.expiries.length > 0 && !this.params.expiry) {
+                    this.params.expiry = this.expiries[0].value;
+                }
+            },
+            error: () => { }
+        });
+    }
+
+    onSymbolChange() {
+        this.expiries = [];
+        this.params.expiry = undefined;
+        this.loadExpiries();
+    }
+
+    startSession() {
+        // 1. Check if the Fyers market API says the market is open
+        if (this.marketStatus && !this.marketStatus.open) {
+            alert('Cannot start session: The market is currently closed according to the exchange.');
+            return;
+        }
+
+        // 2. Client-side Time Guard against strategy start/end time in IST
+        const nowInIST = new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit' });
+        const [currentHour, currentMinute] = nowInIST.split(':').map(Number);
+        const currentMins = currentHour * 60 + currentMinute;
+
+        const [startHour, startMinute] = this.params.start_time.split(':').map(Number);
+        const startMins = startHour * 60 + startMinute;
+
+        const [endHour, endMinute] = this.params.end_time.split(':').map(Number);
+        const endMins = endHour * 60 + endMinute;
+
+        if (currentMins < startMins || currentMins > endMins) {
+            alert(`Cannot start session: Current time (${nowInIST}) is outside the configured trade window (${this.params.start_time} - ${this.params.end_time}).`);
+            return;
+        }
+
+        this.isStarting = true;
+        this.api.startSession(this.params).subscribe({
+            next: (res) => {
+                this.isStarting = false;
+                this.selectedTab = 'terminal';
+                this.cdr.detectChanges();
+            },
+            error: () => {
+                this.isStarting = false;
+                this.cdr.detectChanges();
+            }
+        });
+    }
+
+    stopSession() {
+        this.isStopping = true;
+        this.api.stopSession().subscribe({
+            next: () => {
+                this.isStopping = false;
+                this.cdr.detectChanges();
+            },
+            error: () => { this.isStopping = false; }
+        });
+    }
+
+    resetDailyGuard() {
+        this.api.resetDailyGuard().subscribe();
+    }
+
+    forceExit(pos: any) {
+        const qty = Math.abs(pos.netQty ?? pos.qty ?? 0);
+        const avgPrice = pos.avg_price ?? 0;
+        const ltp = pos.ltp ?? avgPrice;
+        const isBuy = (pos.side ?? 1) === 1;
+        this.api.forceExit(pos.symbol, qty, isBuy, avgPrice, ltp).subscribe();
+    }
+
+    loadOrders() {
+        this.api.getOrders().subscribe(r => {
+            this.orders = r.orders ?? [];
+            this.cdr.detectChanges();
+        });
+    }
+
+    selectTab(tab: 'terminal' | 'positions' | 'signals' | 'orders') {
+        this.selectedTab = tab;
+        if (tab === 'orders') this.loadOrders();
+    }
+
+    getOutcomeClass(outcome: string): string {
+        if (!outcome) return '';
+        const o = outcome.toUpperCase();
+        if (o.includes('WIN')) return 'outcome-win';
+        if (o.includes('LOSS')) return 'outcome-loss';
+        if (o.includes('ACTIVE')) return 'outcome-active';
+        if (o.includes('EXPIRED') || o.includes('BLOCKED')) return 'outcome-expired';
+        return 'outcome-neutral';
+    }
+
+    getSignalClass(type: string): string {
+        if (!type) return '';
+        return type.toLowerCase() === 'bullish' ? 'signal-bullish' : 'signal-bearish';
+    }
+
+    getPositionPnl(pos: any): number {
+        const qty = Math.abs(pos.netQty ?? pos.qty ?? 0);
+        const ltp = pos.ltp ?? 0;
+        const avg = pos.avg_price ?? 0;
+        return (ltp - avg) * qty;
+    }
+
+    // ── Risk Calculations ──────────────────────────────────────────────────────
+    get perTradeLossAmount(): number {
+        return (this.params.max_loss_points ?? 30) * (this.params.quantity ?? 65);
+    }
+
+    get dailyLossLimit(): number {
+        return this.perTradeLossAmount * (this.params.max_trade_limit ?? 2);
+    }
+
+    onRiskParamChange() {
+        // Trigger cdr to refresh calculated display values, then queue a live config push
+        this.cdr.detectChanges();
+        this.onConfigChange();
+    }
+
+    /** Called by every settings input via (ngModelChange). No-ops when not live. */
+    onConfigChange() {
+        if (this.isLive) {
+            this.configChange$.next();
+        }
+    }
+
+    formatPnl(val: number): string {
+        return (val >= 0 ? '+' : '') + val.toFixed(2);
+    }
+
+    trackByLog(index: number, _log: string): string {
+        // Use index as key so duplicate log messages each get their own DOM node
+        return String(index);
+    }
+
+    trackBySignal(index: number, sig: any): string {
+        return sig.entry_time + sig.type;
+    }
+
+    logout() {
+        if (this.isLive) {
+            if (!confirm('Live terminal is active. Log out anyway? (This will stop the terminal)')) {
+                return;
+            }
+            this.stopSession();
+        }
+
+        this.api.logoutFyers().subscribe({
+            next: () => {
+                this.pollSub?.unsubscribe();
+                this.marketSub?.unsubscribe();
+                this.router.navigate(['/login']);
+            }
+        });
+    }
+}

@@ -1,0 +1,356 @@
+<div class="terminal-layout">
+
+    <!-- ══════════════ HEADER ══════════════ -->
+    <header class="top-bar">
+        <div class="top-bar__brand">
+            <span class="top-bar__icon">📊</span>
+            <span class="top-bar__title">SMC Backtest Lab</span>
+        </div>
+
+        <div class="top-bar__center">
+        </div>
+
+        <div class="top-bar__actions">
+            <!-- Settings toggle -->
+            <button class="btn btn--icon" (click)="showSettings = !showSettings" title="Configure Backtest">
+                <svg fill="currentColor" width="20" height="20" viewBox="0 0 24 24">
+                    <path
+                        d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z" />
+                </svg>
+            </button>
+
+            <button class="btn btn--icon btn--logout" (click)="logout()" title="Logout from Fyers">
+                <svg fill="currentColor" width="20" height="20" viewBox="0 0 24 24">
+                    <path
+                        d="M16 13v-2H7V8l-5 4 5 4v-3h9zM20 3h-9c-1.1 0-2 .9-2 2v4h2V5h9v14h-9v-4H9v4c0 1.1.9 2 2 2h9c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" />
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- ══════════════ ERROR BANNER ══════════════ -->
+    @if (error) {
+    <div class="alert-banner alert-banner--error">
+        ⚠️ {{ error }}
+    </div>
+    }
+
+    <!-- ══════════════ SETTINGS PANEL (Sidebar Overlay) ══════════════ -->
+    @if (showSettings) {
+    <aside class="settings-panel">
+        <div class="settings-panel__header">
+            <h2>⚙️ Backtest Parameters</h2>
+            <button class="btn btn--icon" (click)="showSettings = false">✕</button>
+        </div>
+        <div class="settings-panel__body">
+
+            <!-- Date Range -->
+            <div class="settings-section-title">Date Range</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>From</label>
+                    <input type="date" [(ngModel)]="params.date_from" />
+                </div>
+                <div class="form-group">
+                    <label>To</label>
+                    <input type="date" [(ngModel)]="params.date_to" />
+                </div>
+            </div>
+
+            <!-- Asset & Time -->
+            <div class="settings-section-title">Asset & Session Window</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Symbol</label>
+                    <select [(ngModel)]="params.symbol">
+                        @for (s of symbols; track s.value) {
+                        <option [value]="s.value">{{ s.label }}</option>
+                        }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Resolution</label>
+                    <select [(ngModel)]="params.resolution">
+                        @for (r of resolutions; track r.value) {
+                        <option [value]="r.value">{{ r.label }}</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Start (IST)</label>
+                    <input type="time" [(ngModel)]="params.start_time" />
+                </div>
+                <div class="form-group">
+                    <label>End (IST)</label>
+                    <input type="time" [(ngModel)]="params.end_time" />
+                </div>
+                <div class="form-group">
+                    <label>Buffer Mins</label>
+                    <input type="number" [(ngModel)]="params.signal_buffer_mins" />
+                </div>
+            </div>
+
+            <!-- Trade Settings -->
+            <div class="settings-section-title">Trade Settings</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Quantity</label>
+                    <input type="number" [(ngModel)]="params.quantity" min="1" />
+                </div>
+                <div class="form-group">
+                    <label>Strike Offset</label>
+                    <input type="number" [(ngModel)]="params.strike_offset" />
+                </div>
+                <div class="form-group">
+                    <label>Delta</label>
+                    <input type="number" [(ngModel)]="params.delta" step="0.01" />
+                </div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Target (pts)</label>
+                    <input type="number" [(ngModel)]="params.target" />
+                </div>
+                <div class="form-group">
+                    <label>Stop Loss (pts)</label>
+                    <input type="number" [(ngModel)]="params.stop_loss" />
+                </div>
+            </div>
+
+            <!-- Averaging -->
+            <div class="settings-section-title">Averaging</div>
+            <div class="settings-row">
+                <div class="form-group form-group--toggle">
+                    <label>Enable Averaging</label>
+                    <label class="toggle">
+                        <input type="checkbox" [(ngModel)]="params.enable_averaging" />
+                        <span class="toggle__slider"></span>
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label>Avg Trigger (pts)</label>
+                    <input type="number" [(ngModel)]="params.avg_trigger" />
+                </div>
+            </div>
+
+            <!-- Risk Controls -->
+            <div class="settings-section-title">Risk Controls (Live Simulation)</div>
+            <div class="settings-row">
+                <div class="form-group">
+                    <label>Max Loss Points</label>
+                    <input type="number" [(ngModel)]="params.max_loss_points" />
+                </div>
+                <div class="form-group">
+                    <label>Max Trade Limit</label>
+                    <input type="number" [(ngModel)]="params.max_trade_limit" />
+                </div>
+                <div class="form-group form-group--toggle">
+                    <label>Halt When Open</label>
+                    <label class="toggle">
+                        <input type="checkbox" [(ngModel)]="params.halt_scanning_when_open" />
+                        <span class="toggle__slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="settings-row">
+                <div class="form-group form-group--toggle" style="width: auto; gap: 0.5rem;">
+                    <label>Per-Trade Guard</label>
+                    <label class="toggle">
+                        <input type="checkbox" [(ngModel)]="params.enable_per_trade_max_loss" />
+                        <span class="toggle__slider"></span>
+                    </label>
+                </div>
+                <div class="form-group form-group--toggle" style="width: auto; gap: 0.5rem; margin-left: 1rem;">
+                    <label>Daily Guard</label>
+                    <label class="toggle">
+                        <input type="checkbox" [(ngModel)]="params.enable_daily_max_loss" />
+                        <span class="toggle__slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="settings-panel__footer">
+                <button class="btn btn--start btn--full" (click)="runBacktest()" [disabled]="isLoading">
+                    {{ isLoading ? 'Processing...' : '⚡ Run Simulation' }}
+                </button>
+            </div>
+        </div>
+    </aside>
+    }
+
+    <!-- ══════════════ MAIN BODY ══════════════ -->
+    <main class="main-content">
+
+        <!-- ── Performance Summary ── -->
+        @if (results?.results?.performance) {
+        <div class="stats-grid">
+            <!-- Total Trades -->
+            <div class="stat-card">
+                <div class="stat-card__label">Total Trades</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.total_trades || 0 }}</div>
+            </div>
+
+            <!-- PNL Points -->
+            <div class="stat-card" [class.pos]="(results?.results?.performance?.total_points ?? 0) > 0"
+                [class.neg]="(results?.results?.performance?.total_points ?? 0) < 0">
+                <div class="stat-card__label">PNL Points</div>
+                <div class="stat-card__value">{{ formatPnl(results?.results?.performance?.total_points ?? 0) }}</div>
+            </div>
+
+            <!-- ROI -->
+            <div class="stat-card" [class.pos]="(results?.results?.performance?.roi ?? 0) > 0"
+                [class.neg]="(results?.results?.performance?.roi ?? 0) < 0">
+                <div class="stat-card__label">ROI (%)</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.roi || 0 }}%</div>
+            </div>
+
+            <!-- Overal Cash P&L -->
+            <div class="stat-card" [class.pos]="(results?.results?.performance?.cash_pl ?? 0) > 0"
+                [class.neg]="(results?.results?.performance?.cash_pl ?? 0) < 0">
+                <div class="stat-card__label">Net Cash P&L</div>
+                <div class="stat-card__value">₹{{ formatPnl(results?.results?.performance?.cash_pl ?? 0) }}</div>
+            </div>
+
+            <div class="stat-card">
+                <div class="stat-card__label">Win Rate</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.win_rate || 0 }}%</div>
+            </div>
+
+            <div class="stat-card">
+                <div class="stat-card__label">Wins / Losses</div>
+                <div class="stat-card__value">
+                    <span class="val--green">{{ results?.results?.performance?.wins || 0 }}W</span>
+                    <span style="margin: 0 0.5rem; opacity: 0.3;">/</span>
+                    <span class="val--red">{{ results?.results?.performance?.losses || 0 }}L</span>
+                </div>
+            </div>
+
+            <div class="stat-card">
+                <div class="stat-card__label">Cap. Invested</div>
+                <div class="stat-card__value">₹{{ (results?.results?.performance?.invested || 0) | number:'1.0-0' }}
+                </div>
+            </div>
+
+            <div class="stat-card">
+                <div class="stat-card__label">Avg pts / Trade</div>
+                <div class="stat-card__value">{{ results?.results?.performance?.avg_per_trade || 0 }}</div>
+            </div>
+        </div>
+
+        }
+
+        <!-- ── Loading Overlay ── -->
+        @if (isLoading) {
+        <div class="loading-state">
+            <div class="loader"></div>
+            <div class="loading-text">Backtesting Stratagem...</div>
+            <div class="loading-sub">Requesting historical candles from {{ params.date_from }} to {{ params.date_to }}
+            </div>
+        </div>
+        }
+
+        <!-- ──────── RESULTS ANALYSIS PANEL ──────── -->
+        @if (results?.results?.trade_log) {
+        <div class="results-analysis-panel fade-in">
+
+            <!-- Trades Table -->
+            <div class="table-container">
+                <div class="table-header">
+                    <h3>📜 Simulated Trades Log ({{ results?.results?.trade_log?.length }})</h3>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Type</th>
+                                <th>Entry Time</th>
+                                <th>Exit Time</th>
+                                <th>Entry</th>
+                                <th>Exit</th>
+                                <th>Points</th>
+                                <th>Outcome</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (trade of results?.results?.trade_log; track $index) {
+                            <tr>
+                                <td>
+                                    <span class="signal-badge" [class]="getSignalClass(trade.type)">
+                                        {{ trade.type | uppercase }}
+                                    </span>
+                                </td>
+                                <td>{{ trade.entry_time }}</td>
+                                <td>{{ trade.exit_time || 'N/A' }}</td>
+                                <td>{{ trade.entry | number:'1.2-2' }}</td>
+                                <td>{{ trade.exit | number:'1.2-2' }}</td>
+                                <td [class.val--green]="trade.points > 0" [class.val--red]="trade.points < 0">
+                                    {{ formatPnl(trade.points) }}
+                                </td>
+                                <td>
+                                    <span class="outcome-badge" [class]="getOutcomeClass(trade.outcome)">
+                                        {{ trade.outcome }}
+                                    </span>
+                                </td>
+                            </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Chart Section -->
+            @if (showChart) {
+            <div class="chart-section">
+                <div class="chart-section-header">
+                    <div class="chart-section-title">
+                        <span>📈</span>
+                        <h3>Price Chart with Trade Signals</h3>
+                        <span class="chart-section-subtitle">Candles based on backtest range</span>
+                    </div>
+                    <div class="chart-section-controls">
+                        <div class="chart-ctrl-group">
+                            <label class="chart-ctrl-label">From</label>
+                            <input type="date" [(ngModel)]="chartDateFrom" (change)="loadChartData()"
+                                class="chart-date-input" />
+                        </div>
+                        <div class="chart-ctrl-group">
+                            <label class="chart-ctrl-label">To</label>
+                            <input type="date" [(ngModel)]="chartDateTo" (change)="loadChartData()"
+                                class="chart-date-input" />
+                        </div>
+                        <button class="btn btn--sm btn--outline" (click)="loadChartData()" [disabled]="chartLoading">
+                            {{ chartLoading ? '⏳' : '🔄' }}
+                        </button>
+                    </div>
+                </div>
+
+                @if (chartError) {
+                <div class="chart-error-msg">⚠️ {{ chartError }}</div>
+                }
+
+                <app-price-chart [title]="params.symbol + ' — ' + params.resolution + 'min'"
+                    [subtitle]="chartDateFrom + ' to ' + chartDateTo" [resolution]="params.resolution"
+                    [candles]="chartCandles" [signals]="chartSignals" [isLoading]="chartLoading" [error]="chartError"
+                    [todaySignalsOnly]="false">
+                </app-price-chart>
+            </div>
+            } @else {
+            <div
+                style="text-align:center; padding: 2rem; background: var(--bg-surface); border: 1px dashed var(--border-subtle); border-radius: 12px;">
+                <button class="btn btn--outline" (click)="showChart = true; loadChartData()">
+                    📈 Show Trade Signals on Chart
+                </button>
+            </div>
+            }
+        </div>
+        } @else if (!isLoading) {
+        <div class="empty-state">
+            <span class="empty-icon">📂</span>
+            <p>No results yet. Click "Run Simulation" in settings.</p>
+        </div>
+        }
+
+    </main>
+</div>
