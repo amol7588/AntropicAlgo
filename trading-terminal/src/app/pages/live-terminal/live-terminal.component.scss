@@ -274,6 +274,17 @@
     }
   }
 
+  &--stop-sim {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    color: #000;
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.3);
+
+    &:hover:not(:disabled) {
+      box-shadow: 0 0 20px rgba(245, 158, 11, 0.5);
+      transform: translateY(-1px);
+    }
+  }
+
   &--danger {
     background: rgba(231, 76, 60, 0.15);
     border-color: var(--accent-red);
@@ -366,6 +377,12 @@
     background: rgba(100, 181, 246, 0.1);
     border-bottom: 1px solid #64b5f6;
     color: #64b5f6;
+  }
+
+  &--sim {
+    background: rgba(245, 158, 11, 0.12);
+    border-bottom: 1px solid #f59e0b;
+    color: #fcd34d;
   }
 }
 
@@ -767,6 +784,12 @@
 
   &.halted {
     background: var(--accent-red);
+  }
+
+  &.sim {
+    background: #f59e0b;
+    box-shadow: 0 0 6px #f59e0b;
+    animation: pulse 1.5s infinite;
   }
 }
 
@@ -1171,4 +1194,43 @@
   background: rgba(231, 76, 60, 0.08);
   border-bottom: 1px solid rgba(231, 76, 60, 0.2);
   flex-shrink: 0;
+}
+// ════════════════════════════════════════════════════════════
+// SIMULATION MODE STYLES
+// ════════════════════════════════════════════════════════════
+
+// SIM badge inline in the header title
+.sim-badge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.5rem;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid #f59e0b;
+  border-radius: 4px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: #fcd34d;
+  letter-spacing: 0.06em;
+  vertical-align: middle;
+}
+
+// Stat card highlight in SIM-LIVE state
+.stat-card--sim {
+  border-color: rgba(245, 158, 11, 0.4);
+
+  .stat-card__value {
+    color: #f59e0b;
+  }
+}
+
+// Notice row above simulated position table
+.sim-pos-notice {
+  padding: 0.45rem 1rem;
+  margin-bottom: 0.5rem;
+  background: rgba(245, 158, 11, 0.1);
+  border-left: 3px solid #f59e0b;
+  border-radius: 4px;
+  font-size: 0.78rem;
+  color: #fcd34d;
+  font-weight: 600;
 }

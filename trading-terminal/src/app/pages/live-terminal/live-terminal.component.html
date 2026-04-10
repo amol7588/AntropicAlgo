@@ -5,7 +5,12 @@
     <div class="top-bar__brand">
       <span class="top-bar__icon">⚡</span>
       <div class="top-bar__info">
-        <span class="top-bar__title">SMC Live Trading Terminal</span>
+        <span class="top-bar__title">
+          SMC Live Trading Terminal
+          @if (isSimulation) {
+          <span class="sim-badge">🧪 SIMULATION</span>
+          }
+        </span>
         <span class="top-bar__clock">{{ currentTime }}</span>
       </div>
     </div>
@@ -50,8 +55,8 @@
         {{ isStarting ? 'Starting...' : '▶ Start Terminal' }}
       </button>
       } @else {
-      <button class="btn btn--stop" (click)="stopSession()" [disabled]="isStopping">
-        {{ isStopping ? 'Stopping...' : '■ Stop Terminal' }}
+      <button class="btn btn--stop" [class.btn--stop-sim]="isSimulation" (click)="stopSession()" [disabled]="isStopping">
+        {{ isStopping ? 'Stopping...' : (isSimulation ? '■ Stop Simulation' : '■ Stop Terminal') }}
       </button>
       }
 
@@ -70,6 +75,13 @@
   @if (statusError) {
   <div class="alert-banner alert-banner--error">
     ⚠️ {{ statusError }} — Ensure the FastAPI backend is running on port 8000.
+  </div>
+  }
+
+  <!-- ══════════════ SIMULATION BANNER ══════════════ -->
+  @if (isSimulation && isLive) {
+  <div class="alert-banner alert-banner--sim">
+    🧪 <strong>Simulation Mode</strong> — Engine is running bar-by-bar logic live but <strong>no real orders are placed</strong>. All signals, P&amp;L and logs are simulated.
   </div>
   }
 
@@ -351,11 +363,11 @@
 
     <!-- ── Stats Row ── -->
     <div class="stats-row">
-      <div class="stat-card">
+      <div class="stat-card" [class.stat-card--sim]="isSimulation && isLive">
         <div class="stat-card__label">Status</div>
         <div class="stat-card__value stat-card__value--status">
-          <span class="status-dot" [class.live]="isLive" [class.halted]="status?.is_daily_halted"></span>
-          {{ isLive ? 'LIVE' : (status?.is_daily_halted ? 'HALTED' : 'STOPPED') }}
+          <span class="status-dot" [class.live]="isLive" [class.halted]="status?.is_daily_halted" [class.sim]="isSimulation && isLive"></span>
+          {{ isLive ? (isSimulation ? 'SIM-LIVE' : 'LIVE') : (status?.is_daily_halted ? 'HALTED' : 'STOPPED') }}
         </div>
       </div>
       <div class="stat-card">
@@ -368,7 +380,10 @@
       </div>
       <div class="stat-card">
         <div class="stat-card__label">Open Positions</div>
-        <div class="stat-card__value">{{ livePositions.length }}</div>
+        <div class="stat-card__value">
+          {{ isSimulation ? (currentSignal && currentSignal.outcome === 'ACTIVE' || currentSignal?.outcome === 'ACTIVE_AVG' ? 1 : 0) : livePositions.length }}
+          @if (isSimulation) { <span style="font-size:0.6rem;color:#f59e0b;">(SIM)</span> }
+        </div>
       </div>
       <div class="stat-card">
         <div class="stat-card__label">Signals Today</div>
@@ -395,8 +410,12 @@
         📈 Chart
       </button>
       <button class="tab-btn" [class.active]="selectedTab === 'positions'" (click)="selectTab('positions')">
-        💼 Positions <span class="tab-badge" [class.active-badge]="livePositions.length > 0">{{ livePositions.length
-          }}</span>
+        💼 Positions
+        <span class="tab-badge"
+          [class.active-badge]="isSimulation ? (currentSignal?.outcome === 'ACTIVE' || currentSignal?.outcome === 'ACTIVE_AVG') : livePositions.length > 0">
+          {{ isSimulation ? (currentSignal?.outcome === 'ACTIVE' || currentSignal?.outcome === 'ACTIVE_AVG' ? 1 : 0) : livePositions.length }}
+        </span>
+        @if (isSimulation) { <span style="font-size:0.6rem;color:#f59e0b;">SIM</span> }
       </button>
       <button class="tab-btn" [class.active]="selectedTab === 'signals'" (click)="selectTab('signals')">
         📊 Signal History <span class="tab-badge">{{ signalHistory.length }}</span>
@@ -465,46 +484,91 @@
       <!-- POSITIONS -->
       @if (selectedTab === 'positions') {
       <div class="positions-container">
-        @if (livePositions.length === 0) {
-        <div class="empty-state">No open positions at the moment.</div>
+
+        <!-- Simulation mode — derive position from currentSignal -->
+        @if (isSimulation) {
+          @if (currentSignal && (currentSignal.outcome === 'ACTIVE' || currentSignal.outcome === 'ACTIVE_AVG')) {
+          <div class="sim-pos-notice">🧪 Simulated position — no real broker order was placed.</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Symbol (SIM)</th>
+                <th>Qty</th>
+                <th>Entry (Spot)</th>
+                <th>LTP (Spot)</th>
+                <th>Target</th>
+                <th>Stop Loss</th>
+                <th>Est. Unrealized P&L</th>
+                <th>Side</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="symbol-cell">{{ currentSignal.option_symbol || (currentSignal.type === 'bullish' ? 'SIM_CE' : 'SIM_PE') }}</td>
+                <td>{{ currentSignal.quantity ?? params.quantity }}</td>
+                <td>{{ currentSignal.entry | number:'1.2-2' }}</td>
+                <td class="ltp-cell">{{ spotPrice | number:'1.2-2' }}</td>
+                <td class="val--green">{{ currentSignal.target | number:'1.2-2' }}</td>
+                <td class="val--red">{{ currentSignal.sl | number:'1.2-2' }}</td>
+                <td [class.val--green]="simUnrealizedPnl >= 0" [class.val--red]="simUnrealizedPnl < 0">
+                  ₹{{ simUnrealizedPnl | number:'1.2-2' }}
+                </td>
+                <td>
+                  <span class="badge" [class.badge--bullish]="currentSignal.type === 'bullish'" [class.badge--bearish]="currentSignal.type === 'bearish'">
+                    {{ currentSignal.type === 'bullish' ? 'BUY' : 'SELL' }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          } @else {
+          <div class="empty-state">🧪 Simulation mode — no active position right now.</div>
+          }
+
         } @else {
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Symbol</th>
-              <th>Qty</th>
-              <th>Avg Price</th>
-              <th>LTP</th>
-              <th>Unrealized P&L</th>
-              <th>Side</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (pos of livePositions; track pos.symbol) {
-            <tr>
-              <td class="symbol-cell">{{ pos.symbol }}</td>
-              <td>{{ pos.netQty ?? pos.qty }}</td>
-              <td>{{ (pos.avg_price | number:'1.2-2') }}</td>
-              <td class="ltp-cell">{{ (pos.ltp | number:'1.2-2') }}</td>
-              <td [class.val--green]="getPositionPnl(pos) >= 0" [class.val--red]="getPositionPnl(pos) < 0">
-                ₹{{ getPositionPnl(pos) | number:'1.2-2' }}
-              </td>
-              <td>
-                <span class="badge" [class.badge--buy]="pos.side === 1" [class.badge--sell]="pos.side !== 1">
-                  {{ pos.side === 1 ? 'BUY' : 'SELL' }}
-                </span>
-              </td>
-              <td>
-                <button class="btn btn--danger btn--sm" (click)="forceExit(pos)">
-                  Force Exit
-                </button>
-              </td>
-            </tr>
-            }
-          </tbody>
-        </table>
+          <!-- Live mode — show real broker positions -->
+          @if (livePositions.length === 0) {
+          <div class="empty-state">No open positions at the moment.</div>
+          } @else {
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Qty</th>
+                <th>Avg Price</th>
+                <th>LTP</th>
+                <th>Unrealized P&L</th>
+                <th>Side</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (pos of livePositions; track pos.symbol) {
+              <tr>
+                <td class="symbol-cell">{{ pos.symbol }}</td>
+                <td>{{ pos.netQty ?? pos.qty }}</td>
+                <td>{{ (pos.avg_price | number:'1.2-2') }}</td>
+                <td class="ltp-cell">{{ (pos.ltp | number:'1.2-2') }}</td>
+                <td [class.val--green]="getPositionPnl(pos) >= 0" [class.val--red]="getPositionPnl(pos) < 0">
+                  ₹{{ getPositionPnl(pos) | number:'1.2-2' }}
+                </td>
+                <td>
+                  <span class="badge" [class.badge--buy]="pos.side === 1" [class.badge--sell]="pos.side !== 1">
+                    {{ pos.side === 1 ? 'BUY' : 'SELL' }}
+                  </span>
+                </td>
+                <td>
+                  <button class="btn btn--danger btn--sm" (click)="forceExit(pos)">
+                    Force Exit
+                  </button>
+                </td>
+              </tr>
+              }
+            </tbody>
+          </table>
+          }
         }
+
       </div>
       }
 
@@ -568,10 +632,19 @@
       <!-- ORDER BOOK -->
       @if (selectedTab === 'orders') {
       <div class="orders-container">
-        <div class="tab-action-bar">
-          <button class="btn btn--sm btn--outline" (click)="loadOrders()">🔄 Refresh Orders</button>
+        @if (isSimulation) {
+        <div class="alert-banner alert-banner--sim" style="margin:0 0 1rem 0; border-radius:8px;">
+          🧪 <strong>Simulation Mode</strong> — No real orders are placed. The order book below shows broker history only (not simulation events). Check the <strong>Terminal Log</strong> tab for all simulated order events.
         </div>
-        @if (orders.length === 0) {
+        }
+        <div class="tab-action-bar">
+          @if (!isSimulation) {
+          <button class="btn btn--sm btn--outline" (click)="loadOrders()">🔄 Refresh Orders</button>
+          }
+        </div>
+        @if (isSimulation && orders.length === 0) {
+        <div class="empty-state">🧪 No broker orders in simulation mode. See Terminal Log for simulated events.</div>
+        } @else if (orders.length === 0) {
         <div class="empty-state">No orders found. Click Refresh to load from Fyers.</div>
         } @else {
         <table class="data-table">

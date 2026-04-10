@@ -127,13 +127,17 @@ class BacktestTradingEngine:
             else:
                 profit_pts = (last['close'] - entry_price) if sig_type == 'bullish' else (entry_price - last['close'])
 
-        exit_val = candles[end_idx]['close'] if outcome in ("ACTIVE", "ACTIVE_AVG") else (
-            (entry_price + profit_pts) if sig_type == 'bullish' else (entry_price - profit_pts)
-        )
+        if outcome in ("ACTIVE", "ACTIVE_AVG"):
+            exit_val = candles[end_idx]['close']
+        elif "WIN" in outcome:
+            exit_val = target
+        else:  # LOSS
+            exit_val = sl
         return outcome, end_idx, profit_pts, has_averaged, actual_avg_price, avg_time, exit_val, target, sl
 
     def _record_trade(self, entry_time_str, exit_time_str, sig_type, entry_price, exit_val,
-                      outcome, profit_pts, has_averaged, actual_avg_price, avg_time):
+                      outcome, profit_pts, has_averaged, actual_avg_price, avg_time,
+                      final_target=None, final_sl=None):
         points = round(profit_pts * self.delta, 2)
         trade_pl_cash = round(points * self.quantity, 2)
         self.daily_realized_pnl += trade_pl_cash
@@ -147,6 +151,12 @@ class BacktestTradingEngine:
             invested += (round(entry_price / 200, 2) * 0.8) * self.quantity
         self.invested_cap += invested
 
+        # Use final (post-averaging) target/SL if provided, else use initial levels
+        if final_target is None:
+            final_target = (entry_price + self.target) if sig_type == 'bullish' else (entry_price - self.target)
+        if final_sl is None:
+            final_sl = (entry_price - self.stop_loss) if sig_type == 'bullish' else (entry_price + self.stop_loss)
+
         trade = {
             "entry_time": entry_time_str,
             "exit_time": exit_time_str,
@@ -154,8 +164,8 @@ class BacktestTradingEngine:
             "entry": round(entry_price, 2),
             "exit": round(exit_val, 2),
             "option_entry": round(entry_price / 200, 2),
-            "target": round((entry_price + self.target) if sig_type == 'bullish' else (entry_price - self.target), 2),
-            "sl": round((entry_price - self.stop_loss) if sig_type == 'bullish' else (entry_price + self.stop_loss), 2),
+            "target": round(final_target, 2),
+            "sl": round(final_sl, 2),
             "avg_price": round(actual_avg_price, 2) if actual_avg_price else None,
             "average_time": avg_time,
             "has_averaged": has_averaged,
@@ -271,7 +281,8 @@ class BacktestTradingEngine:
                     self._record_trade(
                         trade['entry_time'], dt.strftime("%Y-%m-%d %H:%M:%S"),
                         trade['type'], trade['entry'], exit_price,
-                        outcome, pts, has_avg, trade.get('actual_avg_price'), None
+                        outcome, pts, has_avg, trade.get('actual_avg_price'), None,
+                        final_target=trade['target'], final_sl=trade['sl']
                     )
                     current_trade = None
                     if self.enable_daily_max_loss:
@@ -293,12 +304,13 @@ class BacktestTradingEngine:
                     pts = ((cur_exit - current_trade['entry']) + (cur_exit - current_trade['actual_avg_price'])) if current_trade['type'] == 'bullish' else ((current_trade['entry'] - cur_exit) + (current_trade['actual_avg_price'] - cur_exit))
                 else:
                     pts = (cur_exit - current_trade['entry']) if current_trade['type'] == 'bullish' else (current_trade['entry'] - cur_exit)
-                    
+
                 self._record_trade(
                     current_trade['entry_time'], current_trade.get('exit_time', '-'),
                     current_trade['type'], current_trade['entry'], cur_exit,
-                    current_trade['outcome'], pts, current_trade['has_averaged'], 
-                    current_trade.get('actual_avg_price'), None
+                    current_trade['outcome'], pts, current_trade['has_averaged'],
+                    current_trade.get('actual_avg_price'), None,
+                    final_target=current_trade['target'], final_sl=current_trade['sl']
                 )
 
         else:
@@ -341,7 +353,7 @@ class BacktestTradingEngine:
                         entry_price = current['close']
                         entry_time_str = dt.strftime("%Y-%m-%d %H:%M:%S")
                         (outcome, end_idx, profit_pts, has_averaged,
-                         actual_avg_price, avg_time, exit_price, _, _) = self._calc_exit_for_trade(
+                         actual_avg_price, avg_time, exit_price, final_target, final_sl) = self._calc_exit_for_trade(
                             historical_candles, i, entry_price, sig_type)
 
                         exit_dt = datetime.fromtimestamp(historical_candles[end_idx]['time'])
@@ -349,7 +361,8 @@ class BacktestTradingEngine:
 
                         self._record_trade(
                             entry_time_str, exit_time_str, sig_type, entry_price, exit_price,
-                            outcome, profit_pts, has_averaged, actual_avg_price, avg_time
+                            outcome, profit_pts, has_averaged, actual_avg_price, avg_time,
+                            final_target=final_target, final_sl=final_sl
                         )
                         self.trades_today += 1
                         trade_found = True

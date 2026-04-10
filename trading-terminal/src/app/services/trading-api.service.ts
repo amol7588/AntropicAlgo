@@ -6,6 +6,7 @@ import { environment } from '../../environments/environment';
 
 export interface LiveStatus {
     is_live: boolean;
+    is_simulation: boolean;
     status_message: string;
     monitor_start_time: string;
     last_update: string;
@@ -175,7 +176,7 @@ export class TradingApiService {
 
     getStatus(): Observable<{ success: boolean; status: LiveStatus }> {
         return this.http.get<{ success: boolean; status: LiveStatus }>(
-            `${this.baseUrl}/api/live-trading/status`
+            `${this.baseUrl}/api/live-trading-v3/status`
         );
     }
 
@@ -192,42 +193,42 @@ export class TradingApiService {
 
     startSession(params: StartSessionPayload): Observable<{ success: boolean; message: string }> {
         return this.http.post<{ success: boolean; message: string }>(
-            `${this.baseUrl}/api/live-trading/start`,
+            `${this.baseUrl}/api/live-trading-v3/start`,
             { params }
         );
     }
 
     updateConfig(params: Partial<StartSessionPayload>): Observable<{ success: boolean; applied: string[] }> {
         return this.http.patch<{ success: boolean; applied: string[] }>(
-            `${this.baseUrl}/api/live-trading/update-config`,
+            `${this.baseUrl}/api/live-trading-v3/update-config`,
             { params }
         );
     }
 
     stopSession(): Observable<{ success: boolean }> {
         return this.http.post<{ success: boolean }>(
-            `${this.baseUrl}/api/live-trading/stop`,
+            `${this.baseUrl}/api/live-trading-v3/stop`,
             {}
         );
     }
 
     forceExit(symbol: string, qty: number, is_buy: boolean, avg_price: number, ltp: number): Observable<{ success: boolean }> {
         return this.http.post<{ success: boolean }>(
-            `${this.baseUrl}/api/live-trading/force-exit`,
+            `${this.baseUrl}/api/live-trading-v3/force-exit`,
             { symbol, qty, is_buy, avg_price, ltp }
         );
     }
 
     resetDailyGuard(): Observable<{ success: boolean }> {
         return this.http.post<{ success: boolean }>(
-            `${this.baseUrl}/api/live-trading/reset-daily-guard`,
+            `${this.baseUrl}/api/live-trading-v3/reset-daily-guard`,
             {}
         );
     }
 
     pulseLiveTrading(): Observable<{ success: boolean; timestamp: number; status?: LiveStatus }> {
         return this.http.post<{ success: boolean; timestamp: number; status?: LiveStatus }>(
-            `${this.baseUrl}/api/live-trading/pulse`,
+            `${this.baseUrl}/api/live-trading-v3/pulse`,
             {}
         );
     }

@@ -83,6 +83,7 @@ class LiveTradingEngine:
         self.max_loss_points = 30
         self.max_daily_loss_amount = 9999999  # BUG-14: safe sentinel — recalculated on start_session
         self.max_trade_limit = 2
+        self.trades_today = 0
         self.enable_per_trade_max_loss = True
         self.enable_daily_max_loss = True
         self.halt_scanning_when_open = True   # Default True — matches frontend default
@@ -93,6 +94,14 @@ class LiveTradingEngine:
         self._last_history_candles: list = []  # Cached raw candles from last boundary fetch (for intra-candle reuse)
         self._pending_is_boundary: bool = True  # Whether the next scan should do a fresh API fetch
         self._last_entry_placed_time: float = 0.0  # Timestamp of last BUY order placed (for min hold guard)
+
+        # ── Intra-Candle Running Extremes ─────────────────────────────────────
+        # Track the running high/low within the forming candle across all LTP ticks.
+        # The synthetic bar uses these so the backtest engine sees the true intra-candle
+        # range, not just max(prev_close, current_ltp) — which misses peaks between pulses.
+        self._intra_candle_slot: int = 0        # candle slot_start timestamp currently tracked
+        self._intra_candle_high: float = 0.0    # running high for the current forming candle
+        self._intra_candle_low: float = float('inf')  # running low for the current forming candle
         
         # Initialize logger with UI bridge
         self.logger = logger_utils.setup_logger("LiveEngine", engine=self)
@@ -256,11 +265,7 @@ class LiveTradingEngine:
         if not is_avg and state == 'ACTIVE':
             return False, f"Signal {entry_time} already ACTIVE — duplicate entry blocked."
         
-        # 3. Check max trade limit
-        if self.trades_today >= self.max_trade_limit:
-            return False, f"Max trades ({self.max_trade_limit}) reached for today."
-        
-        # 4. Check for an existing open position in the same instrument
+        # 3. Check for an existing open position in the same instrument
         if not is_avg:
             opt_type = 'CE' if str(sig_type).lower() == 'bullish' else 'PE'
             for pos in self.live_positions:
@@ -409,16 +414,33 @@ class LiveTradingEngine:
                             self._clear_active_card('MISSED_ENTRY')
                     else:
                         # Cold-restart: no BUY placed this session but ACTIVE card exists.
-                        # After 30s grace (to let positions API settle), clear the stale card.
+                        # After 30s grace (to let positions API settle), clear the stale card —
+                        # BUT only if the signal is actually stale (before session start window).
+                        # A fresh signal (candle closed within buffer of session start) should
+                        # be left alone so the scan can attempt entry.
                         secs_since_start = time.time() - self.session_start_timestamp
                         if secs_since_start > 30:
                             stale_et = self.current_signal.get('entry_time')
-                            self.log(f"🧹 Pulse safety-net: clearing cold-start ACTIVE card (no position found after {round(secs_since_start)}s, no BUY placed this session).")
+                            # Freshness check: is this signal within the valid entry window?
+                            buffer_sec = self.params.get('signal_buffer_mins', 10) * 60
+                            resolution_sec = int(self.params.get('resolution', 5)) * 60
+                            is_fresh_signal = False
                             if stale_et:
-                                self.ignored_signals.add(stale_et)  # FIX: block scanner from re-emitting every pulse
-                            if self.current_signal:
-                                self.current_signal['skip_reason'] = f"Cold-start: signal was active before engine started ({round(secs_since_start)}s into session)"
-                            self._clear_active_card('MISSED_ENTRY')
+                                try:
+                                    sig_dt = datetime.strptime(stale_et.replace('/', '-'), "%Y-%m-%d %H:%M:%S")
+                                    sig_ts_val = sig_dt.timestamp()
+                                    is_fresh_signal = (sig_ts_val + resolution_sec) >= (self.session_start_timestamp - buffer_sec)
+                                except Exception:
+                                    pass
+                            if is_fresh_signal:
+                                self.log(f"🌱 Pulse safety-net: cold-start ACTIVE card is fresh ({stale_et}) — holding for scan to attempt entry.")
+                            else:
+                                self.log(f"🧹 Pulse safety-net: clearing cold-start ACTIVE card (stale, {round(secs_since_start)}s into session, no BUY placed).")
+                                if stale_et:
+                                    self.ignored_signals.add(stale_et)  # block scanner from re-emitting
+                                if self.current_signal:
+                                    self.current_signal['skip_reason'] = f"Cold-start: signal was active before engine started ({round(secs_since_start)}s into session)"
+                                self._clear_active_card('MISSED_ENTRY')
 
         target_symbol = self.params.get('symbol', 'NSE:NIFTY50-INDEX')
         
@@ -480,6 +502,21 @@ class LiveTradingEngine:
                 self.live_spot_price = ltp
                 timestamp = int(time.time())
 
+                # ── Update intra-candle running high/low ──────────────────────
+                # Compute which candle slot this tick belongs to.
+                res_mins = int(self.params.get('resolution', 5))
+                current_slot = (timestamp // (res_mins * 60)) * (res_mins * 60)
+                if current_slot != self._intra_candle_slot:
+                    # New candle slot — reset extremes for the fresh forming bar
+                    self._intra_candle_slot = current_slot
+                    self._intra_candle_high = ltp
+                    self._intra_candle_low  = ltp
+                else:
+                    if ltp > self._intra_candle_high:
+                        self._intra_candle_high = ltp
+                    if ltp < self._intra_candle_low:
+                        self._intra_candle_low  = ltp
+
                 # Track first price received
                 if not self._has_received_tick:
                     self.log(f"🟢 Initial price polling active for {symbol}: {ltp}")
@@ -533,12 +570,18 @@ class LiveTradingEngine:
         slot_start = (int(time.time()) // (res_mins * 60)) * (res_mins * 60)
 
         if slot_start > last_c['time']:
-            # Current bar not yet in history — inject synthetic
+            # Current bar not yet in history — inject synthetic.
+            # Use the running intra-candle high/low so the backtest engine sees
+            # the true range within the forming bar, not just max(prev_close, ltp).
+            # This ensures avg_trigger and SL/target checks fire even if price
+            # reached the level between two pulse intervals and then moved away.
+            ic_high = self._intra_candle_high if (self._intra_candle_slot == slot_start and self._intra_candle_high > 0) else ltp
+            ic_low  = self._intra_candle_low  if (self._intra_candle_slot == slot_start and self._intra_candle_low  < float('inf')) else ltp
             synthetic = {
                 "time":  slot_start,
                 "open":  last_c["close"],
-                "high":  max(last_c["close"], ltp),
-                "low":   min(last_c["close"], ltp),
+                "high":  max(last_c["close"], ic_high),
+                "low":   min(last_c["close"], ic_low),
                 "close": ltp
             }
             return self._last_history_candles + [synthetic]
@@ -642,12 +685,27 @@ class LiveTradingEngine:
                     secs_since_start = time.time() - self.session_start_timestamp
                     if secs_since_start > 30:  # 30s grace for positions API to settle
                         stale_et = self.current_signal.get('entry_time')
-                        self.log("🧹 Cold-start detected: position API shows 0 open, "
-                                 "no BUY placed this session — clearing stale ACTIVE card.")
+                        # Freshness check: fresh signals (within buffer window) should not be
+                        # cleared — let the scan attempt entry normally.
+                        buffer_sec = self.params.get('signal_buffer_mins', 10) * 60
+                        resolution_sec = int(self.params.get('resolution', 5)) * 60
+                        is_fresh_signal = False
                         if stale_et:
-                            self.ignored_signals.add(stale_et)
-                            self.signal_states[stale_et] = 'MISSED'  # Terminal
-                        self._clear_active_card('MISSED_ENTRY')
+                            try:
+                                sig_dt = datetime.strptime(stale_et.replace('/', '-'), "%Y-%m-%d %H:%M:%S")
+                                sig_ts_val = sig_dt.timestamp()
+                                is_fresh_signal = (sig_ts_val + resolution_sec) >= (self.session_start_timestamp - buffer_sec)
+                            except Exception:
+                                pass
+                        if is_fresh_signal:
+                            self.log(f"🌱 Cold-start: fresh signal ({stale_et}) detected — holding for scan to attempt entry.")
+                        else:
+                            self.log("🧹 Cold-start detected: position API shows 0 open, "
+                                     "no BUY placed this session — clearing stale ACTIVE card.")
+                            if stale_et:
+                                self.ignored_signals.add(stale_et)
+                                self.signal_states[stale_et] = 'MISSED'  # Terminal
+                            self._clear_active_card('MISSED_ENTRY')
                     
                 self.live_positions = open_positions
                 
@@ -944,24 +1002,44 @@ class LiveTradingEngine:
     def _handle_signal(self, signal: dict, is_auto_exit: bool = False, is_fast_trade: bool = False):
         entry_time = signal.get('entry_time')
         
-        # Block signals that were expired during an open trade or startup from causing auto-exits later
+        # Block signals that were expired during an open trade or startup from causing auto-exits later.
+        # EXCEPTION: always allow a genuine auto-exit to fire even if entry_time was previously
+        # added to ignored_signals by a stale duplicate ACTIVE re-scan (see halt_scanning_when_open
+        # bug below). A live open position MUST be closed — never gate a SELL on ignored_signals.
+        is_exit_outcome = signal.get('outcome') in ('WIN', 'LOSS', 'WIN_AVG', 'LOSS_AVG')
         if entry_time in getattr(self, 'ignored_signals', set()):
-            signal['outcome'] = 'EXPIRED'
-            # BUG-FIX-1: was incorrectly setting current_signal = signal (EXPIRED)
-            # which kept the card alive forever. Clear it instead.
-            if self.current_signal and self.current_signal.get('entry_time') == entry_time:
-                self.current_signal = None
-                self.log(f"🧹 Cleared EXPIRED signal card ({entry_time}) — was stuck as ignored.")
-                
-            # Update history entry if it exists
-            for i, hist in enumerate(self.signal_history):
-                if hist.get('entry_time') == entry_time:
-                    self.signal_history[i] = signal
-            return
+            if is_auto_exit and is_exit_outcome and len(self.live_positions) > 0:
+                self.log(f"⚠️ {entry_time} was in ignored_signals but live position exists — allowing auto-exit through.")
+                # Remove from ignored so subsequent exit retries also pass
+                self.ignored_signals.discard(entry_time)
+            else:
+                signal['outcome'] = 'EXPIRED'
+                # BUG-FIX-1: was incorrectly setting current_signal = signal (EXPIRED)
+                # which kept the card alive forever. Clear it instead.
+                if self.current_signal and self.current_signal.get('entry_time') == entry_time:
+                    self.current_signal = None
+                    self.log(f"🧹 Cleared EXPIRED signal card ({entry_time}) — was stuck as ignored.")
+
+                # Update history entry if it exists
+                for i, hist in enumerate(self.signal_history):
+                    if hist.get('entry_time') == entry_time:
+                        self.signal_history[i] = signal
+                return
             
         signal_key = f"{entry_time}_{signal.get('type')}_{signal.get('outcome')}"
         is_entry = signal.get('outcome') in ['ACTIVE', 'ACTIVE_AVG']
         is_exit = signal.get('outcome') in ['WIN', 'LOSS', 'WIN_AVG', 'LOSS_AVG']
+
+        # ── Terminal State Guard ──────────────────────────────────────────────
+        # If signal_states already marks this entry_time as CLOSED/MISSED/EXPIRED
+        # (e.g. manual close, auto-exit, or cold-start clear), block ACTIVE re-emissions
+        # from the scanner from restoring the card. Add to ignored_signals so subsequent
+        # pulses don't re-enter this code path.
+        if is_entry:
+            state = self.signal_states.get(entry_time)
+            if state in ('CLOSED', 'MISSED', 'EXPIRED'):
+                self.ignored_signals.add(entry_time)
+                return
         
         # ── AUTO-EXIT ──
         if is_auto_exit and is_exit:
@@ -1024,7 +1102,12 @@ class LiveTradingEngine:
                                     self.ignored_signals.add(entry_time)
                                 signal['outcome'] = 'MISSED_ENTRY'
                                 signal['skip_reason'] = f"Resolved {stale_secs}s before engine started"
-                                self._clear_active_card('MISSED_ENTRY')
+                                # Only clear the active card if it belongs to THIS phantom signal's
+                                # entry_time. Never wipe a legitimately open trade's card because
+                                # a stale signal for a DIFFERENT entry arrived simultaneously.
+                                current_et = self.current_signal.get('entry_time') if self.current_signal else None
+                                if current_et is None or current_et == entry_time:
+                                    self._clear_active_card('MISSED_ENTRY')
                                 self.handled_signals[exit_key] = 'STALE_REJECTED'
                                 return
                             else:
@@ -1347,6 +1430,13 @@ class LiveTradingEngine:
                     if self.current_signal and self.current_signal.get('entry_time') == entry_time:
                         self.current_signal = None
                 elif self.halt_scanning_when_open and len(self.live_positions) > 0 and not is_avg:
+                    current_et = self.current_signal.get('entry_time') if self.current_signal else None
+                    if entry_time == current_et:
+                        # Scanner re-emitted ACTIVE for the OB we are already managing
+                        # (LTP bounced back; synthetic bar no longer shows WIN/LOSS).
+                        # Do NOT expire or ignore — the real exit will arrive once the
+                        # candle closes and the boundary scan fetches confirmed OHLC.
+                        return
                     self.log("🚫 ENTRY SKIPPED: Position already open. Signal Expired.")
                     self.ignored_signals.add(entry_time)
                     self.handled_signals[signal_key] = 'EXPIRED:halt_open'
@@ -1390,6 +1480,7 @@ class LiveTradingEngine:
                         # FIX-A: Only mark ENTERED when BUY was actually accepted by broker.
                         self.handled_signals[signal_key] = 'ENTERED'
                         self._last_entry_placed_time = time.time()  # Start the min-hold timer
+                        self.log(f"🕐 Signal generated at: {entry_time} | Order placed at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
                         # ── Update Signal State Machine ──────────────────────────────────
                         self.signal_states[entry_time] = 'AVERAGED' if is_avg else 'ACTIVE'
                         # Clear stale auto-exit keys so a re-entry on the same OB can exit cleanly.

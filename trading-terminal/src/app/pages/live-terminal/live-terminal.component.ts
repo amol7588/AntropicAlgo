@@ -150,6 +150,22 @@ export class LiveTerminalComponent implements OnInit, OnDestroy {
         return this.currentSignal?.outcome ?? '';
     }
 
+    get isSimulation(): boolean {
+        return this.status?.is_simulation ?? false;
+    }
+
+    /** Estimated unrealized P&L for the simulated active trade (spot-based). */
+    get simUnrealizedPnl(): number {
+        const sig = this.currentSignal;
+        if (!sig || !sig.entry || !this.spotPrice) return 0;
+        const delta = this.params.delta ?? 0.60;
+        const qty = sig.quantity ?? this.params.quantity ?? 65;
+        const raw = sig.type === 'bullish'
+            ? (this.spotPrice - sig.entry)
+            : (sig.entry - this.spotPrice);
+        return Math.round(raw * delta * qty * 100) / 100;
+    }
+
     ngOnInit() {
         this.startPolling();
         this.pollMarketStatus();

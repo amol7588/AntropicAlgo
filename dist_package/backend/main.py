@@ -1558,20 +1558,17 @@ def check_live_signal(request: SmcBacktestRequest, preloaded_candles=None):
                             "all_today": len(todays),
                             "debug": f"Executable missed trade ({orig_outcome}, age: {exit_age_s}s) \u2014 atomic BUY+SELL"}
                 else:
-                    # Metadata IS present but entry_time not in it -> inter-pulse fast trade.
+                    # Metadata IS present but this entry_time is NOT in it →
+                    # a DIFFERENT trade is currently being managed.
+                    # Do NOT route as BUY+SELL — that would open a second position
+                    # or close the wrong one. Log once and fall through.
                     FAST_TRADE_EXECUTED.add(_ft_dedup_key)
-                    fast_trade['fast_trade_outcome'] = orig_outcome
-                    fast_trade['outcome'] = 'ACTIVE'
                     logger.info(
-                        f"\u26a1 FAST TRADE detected ({orig_outcome} @ {fast_trade.get('entry_time')}). "
-                        f"Exit was {exit_age_s}s ago. Sending to engine for atomic BUY+SELL execution..."
+                        f"⏭️ Fast trade skipped ({orig_outcome} @ {fast_trade.get('entry_time')}): "
+                        f"entry_time not in active metadata {held_entry_times} — "
+                        f"different trade is currently managed. Avoiding phantom BUY+SELL."
                     )
-                    return {"success": True, "has_signal": True, "signal": fast_trade,
-                            "is_auto_exit": False,
-                            "is_fast_trade": True,
-                            "raw_candles": raw_candles_for_cache,
-                            "all_today": len(todays),
-                            "debug": f"Fast Trade atomic execution (Original: {orig_outcome}, age: {exit_age_s}s)"}
+                    # Fall through — do NOT return here
 
             # ── TIER-2: Recovery — too old to trade; SELL-only if a position was held ──
             # Only route as auto-exit when this session HAS metadata (meaning we
@@ -1583,12 +1580,13 @@ def check_live_signal(request: SmcBacktestRequest, preloaded_candles=None):
                 exit_age_s   = int(now_ts - get_exit_ts(fast_trade))
                 _log_key = f"{orig_outcome}_{fast_trade.get('entry_time')}"
 
-                if held_entry_times:
-                    # Engine had active metadata → SELL-only auto-exit path
+                ft_entry_time = fast_trade.get('entry_time')
+                if held_entry_times and ft_entry_time in held_entry_times:
+                    # Engine had active metadata FOR THIS SPECIFIC TRADE → SELL-only auto-exit path
                     if _log_key not in RESOLVED_NO_METADATA_LOGGED:
                         RESOLVED_NO_METADATA_LOGGED.add(_log_key)
                         logger.info(
-                            f"\u26a1 Resolved trade ({orig_outcome} @ {fast_trade.get('entry_time')}) — "
+                            f"⚡ Resolved trade ({orig_outcome} @ {ft_entry_time}) — "
                             f"exit age {exit_age_s}s in recovery window. "
                             f"Routing as AUTO-EXIT (SELL-only). Will log MISSED ENTRY if no position found."
                         )
@@ -1599,14 +1597,23 @@ def check_live_signal(request: SmcBacktestRequest, preloaded_candles=None):
                             "all_today": len(todays),
                             "debug": f"Recovery auto-exit ({orig_outcome}, age: {exit_age_s}s)"}
                 else:
-                    # Cold start — engine was never in this trade. Log once and skip.
+                    # Either cold start OR a different trade is currently active.
+                    # Do NOT route as auto-exit — we never entered this specific trade,
+                    # so selling would close the wrong position.
                     if _log_key not in RESOLVED_NO_METADATA_LOGGED:
                         RESOLVED_NO_METADATA_LOGGED.add(_log_key)
-                        logger.info(
-                            f"\u23ed\ufe0f MISSED ENTRY (cold-start): {orig_outcome} @ {fast_trade.get('entry_time')} — "
-                            f"exit was {exit_age_s}s ago, past execute window. "
-                            f"No position was held — skipping auto-exit to avoid phantom SELL."
-                        )
+                        if held_entry_times:
+                            logger.info(
+                                f"⏭️ Recovery skipped ({orig_outcome} @ {ft_entry_time}): "
+                                f"not in active metadata {held_entry_times} — "
+                                f"different trade is managing the open position. Skipping to avoid phantom SELL."
+                            )
+                        else:
+                            logger.info(
+                                f"⏭️ MISSED ENTRY (cold-start): {orig_outcome} @ {ft_entry_time} — "
+                                f"exit was {exit_age_s}s ago, past execute window. "
+                                f"No position was held — skipping auto-exit to avoid phantom SELL."
+                            )
         
         # 2. If no held exits, Proceed to find the latest ACTIVE signal.
         # This allows NEW signals to be returned to the engine even if a trade is already open.
@@ -1924,25 +1931,28 @@ def process_smc_strategy(data: List[Dict[str, Any]], request: SmcBacktestRequest
                     for k in range(i + 1, len(data)):  # Start FROM NEXT bar — matches backtest exit logic
                         f = data[k]
                         if not has_averaged:
-                            # EXIT checks take priority over averaging — a candle that hits
-                            # target AND avg_trigger simultaneously is a WIN, not an average.
-                            if f['high'] >= target1: outcome, profit_pts, end_idx, found_outcome = "WIN", (target1 - entry1), k, True; break
-                            if f['low'] <= sl1: outcome, profit_pts, end_idx, found_outcome = "LOSS", (sl1 - entry1), k, True; break
+                            # Averaging check runs FIRST — if price dips to avg_entry before
+                            # hitting target, the second leg is placed and target revises to
+                            # original entry (break-even). Only if avg is NOT triggered does
+                            # the original target/SL apply.
                             if request.enable_averaging and f['low'] <= avg_entry:
                                 has_averaged = True
                                 actual_avg_price = avg_entry
-                                c_sl = avg_entry - request.avg_sl       # avg SL = avg entry - avg_sl param (matches backtest)
-                                c_target = entry1                        # target reverts to original entry price (matches backtest)
-                                final_sl = c_sl                          # update SL for display; keep final_target as original for display
+                                c_sl = avg_entry - request.avg_sl       # new SL from avg entry
+                                c_target = entry1                        # target reverts to original entry (break-even)
+                                final_sl = c_sl
                                 average_time_val = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
-                                # MUST check for exit immediately after averaging to support same-candle resolution
-                        
+                                # fall through to has_averaged block to check same-candle exit
+                            else:
+                                if f['high'] >= target1: outcome, profit_pts, end_idx, found_outcome = "WIN", (target1 - entry1), k, True; break
+                                if f['low'] <= sl1: outcome, profit_pts, end_idx, found_outcome = "LOSS", (sl1 - entry1), k, True; break
+
                         if has_averaged: # Check outcome even if we JUST averaged in same bar
-                            if f['high'] >= c_target: 
+                            if f['high'] >= c_target:
                                 outcome, end_idx, found_outcome = "WIN_AVG", k, True
                                 profit_pts = (c_target - entry1) + (c_target - actual_avg_price)
                                 break
-                            if f['low'] <= c_sl: 
+                            if f['low'] <= c_sl:
                                 outcome, end_idx, found_outcome = "LOSS_AVG", k, True
                                 profit_pts = (c_sl - entry1) + (c_sl - actual_avg_price)
                                 break
@@ -1981,25 +1991,28 @@ def process_smc_strategy(data: List[Dict[str, Any]], request: SmcBacktestRequest
                     for k in range(i + 1, len(data)):  # Start FROM NEXT bar — matches backtest exit logic
                         f = data[k]
                         if not has_averaged:
-                            # EXIT checks take priority over averaging — a candle that hits
-                            # target AND avg_trigger simultaneously is a WIN, not an average.
-                            if f['low'] <= target1: outcome, profit_pts, end_idx, found_outcome = "WIN", (entry1 - target1), k, True; break
-                            if f['high'] >= sl1: outcome, profit_pts, end_idx, found_outcome = "LOSS", (entry1 - sl1), k, True; break
+                            # Averaging check runs FIRST — if price rises to avg_entry before
+                            # hitting target, the second leg is placed and target revises to
+                            # original entry (break-even). Only if avg is NOT triggered does
+                            # the original target/SL apply.
                             if request.enable_averaging and f['high'] >= avg_entry:
                                 has_averaged = True
                                 actual_avg_price = avg_entry
-                                c_sl = avg_entry + request.avg_sl       # avg SL = avg entry + avg_sl param (matches backtest)
-                                c_target = entry1                        # target reverts to original entry price (matches backtest)
-                                final_sl = c_sl                          # update SL for display; keep final_target as original for display
+                                c_sl = avg_entry + request.avg_sl       # new SL from avg entry
+                                c_target = entry1                        # target reverts to original entry (break-even)
+                                final_sl = c_sl
                                 average_time_val = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
-                                # MUST check for exit immediately after averaging to support same-candle resolution
-                        
+                                # fall through to has_averaged block to check same-candle exit
+                            else:
+                                if f['low'] <= target1: outcome, profit_pts, end_idx, found_outcome = "WIN", (entry1 - target1), k, True; break
+                                if f['high'] >= sl1: outcome, profit_pts, end_idx, found_outcome = "LOSS", (entry1 - sl1), k, True; break
+
                         if has_averaged: # Check outcome even if we JUST averaged in same bar
-                            if f['low'] <= c_target: 
+                            if f['low'] <= c_target:
                                 outcome, end_idx, found_outcome = "WIN_AVG", k, True
                                 profit_pts = (entry1 - c_target) + (actual_avg_price - c_target)
                                 break
-                            if f['high'] >= c_sl: 
+                            if f['high'] >= c_sl:
                                 outcome, end_idx, found_outcome = "LOSS_AVG", k, True
                                 profit_pts = (entry1 - c_sl) + (actual_avg_price - c_sl)
                                 break
@@ -2617,6 +2630,8 @@ def place_real_order(request: TestOrderRequest):
             "success": True,
             "message": "Live Order Placed Successfully",
             "order_id": response.get('id'),
+            "option_symbol": opt_symbol,
+            "ltp": ltp,
             "details": f"Placed {'LIMIT' if fyers_order_type == 1 else 'MARKET'} {'BUY' if request.side_action == 1 else 'SELL'} for {opt_symbol} at {limit_price if fyers_order_type == 1 else 'MARKET'}"
         }
         
@@ -3003,6 +3018,109 @@ def update_live_config_v2(req: UpdateConfigRequest):
     live_engine_v2.max_daily_loss_amount = (qty * live_engine_v2.max_loss_points) * live_engine_v2.max_trade_limit
     live_engine_v2.log(f"🔧 [V2] Config updated — HaltOnOpen:{live_engine_v2.halt_scanning_when_open} | "
                        f"MaxLoss:{live_engine_v2.max_loss_points}pts | MaxTrades:{live_engine_v2.max_trade_limit}")
+    return {"success": True, "applied": list(safe_params.keys())}
+
+
+# ─── LIVE TRADING ENGINE V3 (Bar-by-bar, mirrors BacktestTradingEngine) ────────
+import live_trading_engine_v3
+
+class EngineAppContextV3:
+    """App-context bridge for the V3 live engine."""
+
+    def place_order_internal(self, payload: dict):
+        class _Req: pass
+        req = _Req()
+        for k, v in payload.items(): setattr(req, k, v)
+        try:
+            return place_real_order(req)
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    def journal_trade_internal(self, payload: dict):
+        try:
+            req = JournalTradeRequest(**payload)
+            return journal_live_trade(req)
+        except Exception as e:
+            logger.error(f"❌ [V3] Failed to internal-journal trade: {e}")
+            return {"success": False, "message": str(e)}
+
+    def send_daily_limit_alert_internal(self, reason, pnl, limit):
+        req = DailyLimitAlertRequest(
+            reason=reason, daily_realized_pnl=pnl, daily_loss_limit=limit,
+            trades_executed=0, max_trades=0
+        )
+        return send_daily_limit_alert(req)
+
+    def send_signal_alert_internal(self, signal_data: dict, alert_type: str):
+        # Strip SIM_ prefix before passing to email/whatsapp so the correct
+        # template branch (ENTRY / AVERAGE / EXIT) is selected.  The subject
+        # line already contains the trade type so recipients can still tell it
+        # is a simulation alert from the option_symbol field (SIM_CE / SIM_PE).
+        is_sim = alert_type.startswith("SIM_") or signal_data.get("_sim", False)
+        base_type = alert_type[4:] if alert_type.startswith("SIM_") else alert_type
+        if is_sim:
+            import logging
+            logging.getLogger("LiveEngineV3").info(f"[SIM] Alert dispatched to email: {base_type}")
+        email_utils.send_signal_email(signal_data, base_type)
+        whatsapp_utils.send_whatsapp_alert(signal_data, base_type)
+
+engine_context_v3 = EngineAppContextV3()
+live_engine_v3 = live_trading_engine_v3.get_engine_v3(app_context=engine_context_v3)
+
+# ── V3 Routes ──────────────────────────────────────────────────────────────────
+
+@app.post("/api/live-trading-v3/start")
+def start_live_session_v3(req: StartLiveTradingRequest):
+    success = live_engine_v3.start_session(req.params)
+    return {"success": success, "message": live_engine_v3.status_message}
+
+@app.post("/api/live-trading-v3/stop")
+def stop_live_session_v3():
+    live_engine_v3.stop_session("Manually stopped by user")
+    return {"success": True}
+
+@app.get("/api/live-trading-v3/status")
+def get_live_status_v3():
+    return {"success": True, "status": live_engine_v3.get_status()}
+
+@app.post("/api/live-trading-v3/pulse")
+def pulse_live_terminal_v3():
+    """Called by UI every 5 seconds — runs one bar-by-bar strategy cycle on the V3 engine."""
+    return live_engine_v3.pulse()
+
+@app.post("/api/live-trading-v3/force-exit")
+def force_exit_live_position_v3(req: ForceExitRequest):
+    try:
+        live_engine_v3.force_exit_position(req.symbol, req.qty, req.is_buy, req.avg_price, req.ltp)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "message": str(e)}
+
+@app.post("/api/live-trading-v3/reset-daily-guard")
+def reset_live_daily_guard_v3():
+    live_engine_v3.reset_daily_guard()
+    return {"success": True}
+
+@app.patch("/api/live-trading-v3/update-config")
+def update_live_config_v3(req: UpdateConfigRequest):
+    IMMUTABLE_WHILE_LIVE = {"symbol", "resolution"}
+    safe_params = {k: v for k, v in req.params.items() if k not in IMMUTABLE_WHILE_LIVE}
+    if not safe_params:
+        return {"success": True, "message": "No mutable params provided"}
+    live_engine_v3.params.update(safe_params)
+    live_engine_v3.max_loss_points           = int(live_engine_v3.params.get('max_loss_points', 30))
+    live_engine_v3.max_trade_limit           = int(live_engine_v3.params.get('max_trade_limit', 2))
+    live_engine_v3.enable_per_trade_max_loss = bool(live_engine_v3.params.get('enable_per_trade_max_loss', True))
+    live_engine_v3.enable_daily_max_loss     = bool(live_engine_v3.params.get('enable_daily_max_loss', True))
+    live_engine_v3.target      = float(live_engine_v3.params.get('target', 20))
+    live_engine_v3.stop_loss   = float(live_engine_v3.params.get('stop_loss', 40))
+    live_engine_v3.avg_trigger = float(live_engine_v3.params.get('avg_trigger', 20))
+    live_engine_v3.avg_sl      = float(live_engine_v3.params.get('avg_sl', 20))
+    live_engine_v3.enable_averaging = bool(live_engine_v3.params.get('enable_averaging', True))
+    qty = live_engine_v3.params.get('quantity', 65)
+    live_engine_v3.max_daily_loss_amount = (qty * live_engine_v3.max_loss_points) * live_engine_v3.max_trade_limit
+    live_engine_v3.log(f"🔧 [V3] Config updated — Target:{live_engine_v3.target} | SL:{live_engine_v3.stop_loss} | "
+                       f"MaxLoss:{live_engine_v3.max_loss_points}pts")
     return {"success": True, "applied": list(safe_params.keys())}
 
 
