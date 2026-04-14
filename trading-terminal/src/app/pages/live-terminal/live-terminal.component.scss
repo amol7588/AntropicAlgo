@@ -1223,6 +1223,38 @@
   }
 }
 
+// Simulation mode toggle label
+.sim-mode-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+
+  .sim-mode-hint {
+    font-size: 0.68rem;
+    color: #64748b;
+    font-weight: 400;
+  }
+}
+
+// Amber-tinted toggle when sim is ON
+.toggle--sim-on .toggle__slider {
+  background: #f59e0b !important;
+}
+
+// Disabled look when session is live
+.toggle--sim input:disabled + .toggle__slider {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+// Hint shown below toggle when live
+.sim-mode-live-hint {
+  font-size: 0.7rem;
+  color: #64748b;
+  margin-top: -0.25rem;
+  padding-left: 0.25rem;
+}
+
 // Notice row above simulated position table
 .sim-pos-notice {
   padding: 0.45rem 1rem;

@@ -58,50 +58,47 @@ class BacktestTradingEngine:
 
         for k in range(entry_idx + 1, len(candles)):
             f = candles[k]
-            if not has_averaged and self.enable_averaging:
-                if sig_type == 'bullish' and f['low'] <= (entry_price - self.avg_trigger):
-                    avg_price = entry_price - self.avg_trigger
-                    has_averaged, actual_avg_price = True, avg_price
-                    avg_time = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
-                    sl = avg_price - self.avg_sl
-                    target = entry_price  # Target reverts to entry
-                    if f['low'] <= sl:
-                        outcome, end_idx = "LOSS_AVG", k
-                        profit_pts = (sl - entry_price) + (sl - actual_avg_price)
-                        break
-                    if f['high'] >= target:
-                        outcome, end_idx = "WIN_AVG", k
-                        profit_pts = (target - entry_price) + (target - actual_avg_price)
-                        break
-                    continue
-                elif sig_type == 'bearish' and f['high'] >= (entry_price + self.avg_trigger):
-                    avg_price = entry_price + self.avg_trigger
-                    has_averaged, actual_avg_price = True, avg_price
-                    avg_time = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
-                    sl = avg_price + self.avg_sl
-                    target = entry_price
-                    if f['high'] >= sl:
-                        outcome, end_idx = "LOSS_AVG", k
-                        profit_pts = (entry_price - sl) + (actual_avg_price - sl)
-                        break
-                    if f['low'] <= target:
-                        outcome, end_idx = "WIN_AVG", k
-                        profit_pts = (entry_price - target) + (actual_avg_price - target)
-                        break
-                    continue
-
-            # Normal exit check (no avg yet)
             if not has_averaged:
+                # Check original target/SL first — before any averaging decision.
+                # This ensures a bar that simultaneously hits the original target AND
+                # the averaging trigger correctly exits at the original target (WIN/LOSS),
+                # not at the post-averaging levels.
                 if sig_type == 'bullish':
                     if f['high'] >= target:
                         outcome, end_idx, profit_pts = "WIN", k, self.target; break
                     if f['low'] <= sl:
                         outcome, end_idx, profit_pts = "LOSS", k, -self.stop_loss; break
-                else:
+                    # Original levels not hit — check averaging trigger
+                    if self.enable_averaging and f['low'] <= (entry_price - self.avg_trigger):
+                        avg_price = entry_price - self.avg_trigger
+                        has_averaged, actual_avg_price = True, avg_price
+                        avg_time = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
+                        sl = avg_price - self.avg_sl
+                        target = entry_price
+                        if f['low'] <= sl:
+                            outcome, end_idx = "LOSS_AVG", k
+                            profit_pts = (sl - entry_price) + (sl - actual_avg_price); break
+                        if f['high'] >= target:
+                            outcome, end_idx = "WIN_AVG", k
+                            profit_pts = (target - entry_price) + (target - actual_avg_price); break
+                else:  # bearish
                     if f['low'] <= target:
                         outcome, end_idx, profit_pts = "WIN", k, self.target; break
                     if f['high'] >= sl:
                         outcome, end_idx, profit_pts = "LOSS", k, -self.stop_loss; break
+                    # Original levels not hit — check averaging trigger
+                    if self.enable_averaging and f['high'] >= (entry_price + self.avg_trigger):
+                        avg_price = entry_price + self.avg_trigger
+                        has_averaged, actual_avg_price = True, avg_price
+                        avg_time = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
+                        sl = avg_price + self.avg_sl
+                        target = entry_price
+                        if f['high'] >= sl:
+                            outcome, end_idx = "LOSS_AVG", k
+                            profit_pts = (entry_price - sl) + (actual_avg_price - sl); break
+                        if f['low'] <= target:
+                            outcome, end_idx = "WIN_AVG", k
+                            profit_pts = (entry_price - target) + (actual_avg_price - target); break
             else:
                 # Post-avg exit
                 if sig_type == 'bullish':
@@ -197,6 +194,17 @@ class BacktestTradingEngine:
             if is_strong:
                 order_blocks.append({"time": c['time'], "high": c['high'], "low": c['low'], "type": ob_type})
 
+        # 2. Pre-calculate FVG zones
+        fvg_zones = []
+        for idx in range(1, len(historical_candles) - 1):
+            c1 = historical_candles[idx - 1]
+            c2 = historical_candles[idx]
+            c3 = historical_candles[idx + 1]
+            if c1['low'] > c3['high']:
+                fvg_zones.append({"time": c2['time'], "high": c1['low'], "low": c3['high'], "type": 'bullish'})
+            elif c1['high'] < c3['low']:
+                fvg_zones.append({"time": c2['time'], "high": c3['low'], "low": c1['high'], "type": 'bearish'})
+
         if self.halt_scanning_when_open:
             # ── HALT ON: bar-by-bar, one trade at a time ─────────────────────────
             current_day = None
@@ -221,7 +229,9 @@ class BacktestTradingEngine:
                     i += 1; continue
 
                 if not current_trade:
-                    # Scan for new signal
+                    # Scan for new signal — OB first, then FVG fallback
+                    found_entry = False
+                    sig_type = None
                     for ob in order_blocks:
                         if ob['time'] >= current['time'] or (current['time'] - ob['time']) > 50 * bar_secs:
                             continue
@@ -231,19 +241,32 @@ class BacktestTradingEngine:
                         elif ob['type'] == 'bearish' and current['high'] >= ob['low'] and current['low'] <= ob['high']:
                             triggered, sig_type = True, 'bearish'
                         if triggered:
-                            entry_price = current['close']
-                            current_trade = {
-                                "entry_time": dt.strftime("%Y-%m-%d %H:%M:%S"),
-                                "type": sig_type, "entry": entry_price,
-                                "option_entry": round(entry_price / 200, 2),
-                                "target": (entry_price + self.target) if sig_type == 'bullish' else (entry_price - self.target),
-                                "sl": (entry_price - self.stop_loss) if sig_type == 'bullish' else (entry_price + self.stop_loss),
-                                "has_averaged": False, "actual_avg_price": None, "outcome": "ACTIVE"
-                            }
-                            self.trades_today += 1
-                            i += 1; break  # Skip to next candle — don't exit on entry bar
-                    else:
-                        i += 1
+                            found_entry = True
+                            break
+                    if not found_entry:
+                        for fvg in fvg_zones:
+                            if fvg['time'] >= current['time'] or (current['time'] - fvg['time']) > 50 * bar_secs:
+                                continue
+                            triggered = False
+                            if fvg['type'] == 'bullish' and current['low'] <= fvg['high'] and current['high'] >= fvg['low']:
+                                triggered, sig_type = True, 'bullish'
+                            elif fvg['type'] == 'bearish' and current['high'] >= fvg['low'] and current['low'] <= fvg['high']:
+                                triggered, sig_type = True, 'bearish'
+                            if triggered:
+                                found_entry = True
+                                break
+                    if found_entry:
+                        entry_price = current['close']
+                        current_trade = {
+                            "entry_time": dt.strftime("%Y-%m-%d %H:%M:%S"),
+                            "type": sig_type, "entry": entry_price,
+                            "option_entry": round(entry_price / 200, 2),
+                            "target": (entry_price + self.target) if sig_type == 'bullish' else (entry_price - self.target),
+                            "sl": (entry_price - self.stop_loss) if sig_type == 'bullish' else (entry_price + self.stop_loss),
+                            "has_averaged": False, "actual_avg_price": None, "outcome": "ACTIVE"
+                        }
+                        self.trades_today += 1
+                    i += 1
                     continue
 
                 # Manage open trade
@@ -252,25 +275,47 @@ class BacktestTradingEngine:
                 exit_price, outcome = None, None
 
                 if trade['type'] == 'bullish':
-                    if not trade['has_averaged'] and self.enable_averaging:
-                        ap = trade['entry'] - self.avg_trigger
-                        if low <= ap:
-                            trade['has_averaged'], trade['actual_avg_price'] = True, ap
-                            trade['sl'], trade['target'] = ap - self.avg_sl, trade['entry']
-                    if high >= trade['target']:
-                        exit_price, outcome = trade['target'], ("WIN_AVG" if trade['has_averaged'] else "WIN")
-                    elif low <= trade['sl']:
-                        exit_price, outcome = trade['sl'], ("LOSS_AVG" if trade['has_averaged'] else "LOSS")
+                    if not trade['has_averaged']:
+                        # Check original target/SL before averaging decision
+                        if high >= trade['target']:
+                            exit_price, outcome = trade['target'], "WIN"
+                        elif low <= trade['sl']:
+                            exit_price, outcome = trade['sl'], "LOSS"
+                        elif self.enable_averaging:
+                            ap = trade['entry'] - self.avg_trigger
+                            if low <= ap:
+                                trade['has_averaged'], trade['actual_avg_price'] = True, ap
+                                trade['sl'], trade['target'] = ap - self.avg_sl, trade['entry']
+                                if high >= trade['target']:
+                                    exit_price, outcome = trade['target'], "WIN_AVG"
+                                elif low <= trade['sl']:
+                                    exit_price, outcome = trade['sl'], "LOSS_AVG"
+                    else:
+                        if high >= trade['target']:
+                            exit_price, outcome = trade['target'], "WIN_AVG"
+                        elif low <= trade['sl']:
+                            exit_price, outcome = trade['sl'], "LOSS_AVG"
                 else:
-                    if not trade['has_averaged'] and self.enable_averaging:
-                        ap = trade['entry'] + self.avg_trigger
-                        if high >= ap:
-                            trade['has_averaged'], trade['actual_avg_price'] = True, ap
-                            trade['sl'], trade['target'] = ap + self.avg_sl, trade['entry']
-                    if low <= trade['target']:
-                        exit_price, outcome = trade['target'], ("WIN_AVG" if trade['has_averaged'] else "WIN")
-                    elif high >= trade['sl']:
-                        exit_price, outcome = trade['sl'], ("LOSS_AVG" if trade['has_averaged'] else "LOSS")
+                    if not trade['has_averaged']:
+                        # Check original target/SL before averaging decision
+                        if low <= trade['target']:
+                            exit_price, outcome = trade['target'], "WIN"
+                        elif high >= trade['sl']:
+                            exit_price, outcome = trade['sl'], "LOSS"
+                        elif self.enable_averaging:
+                            ap = trade['entry'] + self.avg_trigger
+                            if high >= ap:
+                                trade['has_averaged'], trade['actual_avg_price'] = True, ap
+                                trade['sl'], trade['target'] = ap + self.avg_sl, trade['entry']
+                                if low <= trade['target']:
+                                    exit_price, outcome = trade['target'], "WIN_AVG"
+                                elif high >= trade['sl']:
+                                    exit_price, outcome = trade['sl'], "LOSS_AVG"
+                    else:
+                        if low <= trade['target']:
+                            exit_price, outcome = trade['target'], "WIN_AVG"
+                        elif high >= trade['sl']:
+                            exit_price, outcome = trade['sl'], "LOSS_AVG"
 
                 if outcome:
                     has_avg = trade['has_averaged']
@@ -372,6 +417,41 @@ class BacktestTradingEngine:
                             if self.daily_realized_pnl < 0 and abs(self.daily_realized_pnl) >= ml:
                                 self.is_daily_halted = True
                                 break
+
+                # FVG scan (only if no OB triggered on this bar)
+                if not trade_found and not self.is_daily_halted:
+                    for fvg in fvg_zones:
+                        if fvg['time'] >= current['time'] or (current['time'] - fvg['time']) > 50 * bar_secs:
+                            continue
+
+                        triggered = False
+                        if fvg['type'] == 'bullish' and current['low'] <= fvg['high'] and current['high'] >= fvg['low']:
+                            triggered, sig_type = True, 'bullish'
+                        elif fvg['type'] == 'bearish' and current['high'] >= fvg['low'] and current['low'] <= fvg['high']:
+                            triggered, sig_type = True, 'bearish'
+
+                        if triggered:
+                            entry_price = current['close']
+                            entry_time_str = dt.strftime("%Y-%m-%d %H:%M:%S")
+                            (outcome, end_idx, profit_pts, has_averaged,
+                             actual_avg_price, avg_time, exit_price, final_target, final_sl) = self._calc_exit_for_trade(
+                                historical_candles, i, entry_price, sig_type)
+
+                            exit_dt = datetime.fromtimestamp(historical_candles[end_idx]['time'])
+                            exit_time_str = exit_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+                            self._record_trade(
+                                entry_time_str, exit_time_str, sig_type, entry_price, exit_price,
+                                outcome, profit_pts, has_averaged, actual_avg_price, avg_time,
+                                final_target=final_target, final_sl=final_sl
+                            )
+                            self.trades_today += 1
+
+                            if self.enable_daily_max_loss:
+                                ml = self.max_loss_points * self.quantity * self.max_trade_limit
+                                if self.daily_realized_pnl < 0 and abs(self.daily_realized_pnl) >= ml:
+                                    self.is_daily_halted = True
+                                    break
 
                 i += 1  # Always advance one bar at a time in halt-off mode
 

@@ -24,7 +24,8 @@ THROTTLE_CONFIG = {
     "ERROR_WEBSOCKET_ERROR": 60,
     "ERROR_CRITICAL": 0,    # No throttle for critical errors
     "RISK_LIMIT": 0,         # No throttle for risk limits
-    "SCANNER": 1800          # 30 mins throttle per symbol
+    "SCANNER": 1800,          # 30 mins throttle per symbol
+    "EOD": 0                  # No throttle — only fires once per day
 }
 
 # Persistent tracking for scanners to avoid duplicate emails for same symbol in short period
@@ -249,11 +250,59 @@ def send_eod_email(summary_data, attachment_path=None):
         
         msg['Subject'] = f"🏁 Day Done: {pnl_symbol}₹{pnl:.2f} P&L | {ts}"
         
+        # Build per-trade rows
+        trades = summary_data.get('trades', [])
+        trade_rows_html = ""
+        trade_rows_plain = ""
+        for idx, t in enumerate(trades, 1):
+            outcome = t.get('outcome', '')
+            pts = t.get('points', 0) or 0
+            cash = t.get('cash_pl', 0) or 0
+            is_win = 'WIN' in outcome
+            row_color = "#22c55e" if is_win else ("#ef4444" if 'LOSS' in outcome else "#94a3b8")
+            pts_str = f"{'+' if pts >= 0 else ''}{pts:.1f}"
+            cash_str = f"{'+' if cash >= 0 else ''}₹{cash:,.2f}"
+            entry_time = t.get('entry_time', '')[-8:] if t.get('entry_time') else '-'
+            exit_time  = t.get('exit_time',  '')[-8:] if t.get('exit_time')  else '-'
+            trade_rows_html += f"""
+                <tr style="border-top:1px solid #1e293b;">
+                  <td style="padding:7px 6px;color:#64748b;">{idx}</td>
+                  <td style="padding:7px 6px;color:#e2e8f0;">{t.get('type','').upper()}</td>
+                  <td style="padding:7px 6px;color:#94a3b8;">{entry_time}</td>
+                  <td style="padding:7px 6px;color:#94a3b8;">{exit_time}</td>
+                  <td style="padding:7px 6px;color:{row_color};font-weight:bold;">{outcome}</td>
+                  <td style="padding:7px 6px;text-align:right;color:{row_color};font-weight:bold;">{pts_str} pts</td>
+                  <td style="padding:7px 6px;text-align:right;color:{row_color};">{cash_str}</td>
+                </tr>"""
+            trade_rows_plain += f"  {idx}. {t.get('type','').upper()} | {entry_time}→{exit_time} | {outcome} | {pts_str} pts | {cash_str}\n"
+
+        trade_table_html = ""
+        if trade_rows_html:
+            trade_table_html = f"""
+            <div style="margin-bottom:20px;">
+              <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;font-weight:bold;">Trade Breakdown</p>
+              <table width="100%" style="font-size:12px;border-collapse:collapse;background:#0f172a;
+                                         border-radius:8px;overflow:hidden;">
+                <thead>
+                  <tr style="background:#1e293b;">
+                    <th style="padding:8px 6px;text-align:left;color:#64748b;">#</th>
+                    <th style="padding:8px 6px;text-align:left;color:#64748b;">Type</th>
+                    <th style="padding:8px 6px;text-align:left;color:#64748b;">Entry</th>
+                    <th style="padding:8px 6px;text-align:left;color:#64748b;">Exit</th>
+                    <th style="padding:8px 6px;text-align:left;color:#64748b;">Outcome</th>
+                    <th style="padding:8px 6px;text-align:right;color:#64748b;">Points</th>
+                    <th style="padding:8px 6px;text-align:right;color:#64748b;">P&L</th>
+                  </tr>
+                </thead>
+                <tbody>{trade_rows_html}</tbody>
+              </table>
+            </div>"""
+
         # HTML body
         html_msg = MIMEMultipart("alternative")
         html_body = f"""
         <html><body style="font-family:Arial,sans-serif;background:#0f172a;color:#e2e8f0;padding:30px;">
-          <div style="max-width:560px;margin:0 auto;background:#1e293b;border-radius:12px;
+          <div style="max-width:620px;margin:0 auto;background:#1e293b;border-radius:12px;
                       border:1px solid #334155;padding:28px;">
 
             <div style="font-size:28px;margin-bottom:4px;">📊</div>
@@ -275,7 +324,7 @@ def send_eod_email(summary_data, attachment_path=None):
                 <tr>
                   <td style="padding:8px 0;color:#64748b;">Wins / Losses</td>
                   <td style="text-align:right;color:#e2e8f0;">
-                    <span style="color:#22c55e;">{summary_data.get('wins', 0)}W</span> / 
+                    <span style="color:#22c55e;">{summary_data.get('wins', 0)}W</span> /
                     <span style="color:#ef4444;">{summary_data.get('losses', 0)}L</span>
                   </td>
                 </tr>
@@ -289,6 +338,8 @@ def send_eod_email(summary_data, attachment_path=None):
                 </tr>
               </table>
             </div>
+
+            {trade_table_html}
 
             <p style="margin:0;font-size:11px;color:#475569;text-align:center;">
               This is an automated EOD report from your SMC Live Terminal &nbsp;|&nbsp; {ts}
@@ -307,7 +358,8 @@ def send_eod_email(summary_data, attachment_path=None):
             f"Win Rate: {summary_data.get('win_rate', 0)}%\n"
             f"Total Points: {summary_data.get('total_points', 0):.2f}\n"
             f"----------------------------\n"
-            f"Done for the day."
+            + (f"Trade Breakdown:\n{trade_rows_plain}" if trade_rows_plain else "")
+            + "Done for the day."
         )
 
         html_msg.attach(MIMEText(plain_body, 'plain'))

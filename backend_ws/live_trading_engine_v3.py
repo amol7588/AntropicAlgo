@@ -44,12 +44,13 @@ class LiveTradingEngineV3:
         self.is_day_done = False
         self.is_scanning = False
         self.auto_trade_enabled = True
+        self._pulse_lock = threading.Lock()  # prevents concurrent pulse execution
 
         # ── Simulation mode ────────────────────────────────────────────────────
         # When True, no real broker orders are placed.  The engine runs the full
         # bar-by-bar loop and logs every event as if it were live, but all order
         # calls are simulated locally so nothing touches the broker.
-        self.simulation_mode: bool = True
+        self.simulation_mode: bool = False
 
         self._stop_event = threading.Event()
         self._state_lock = threading.RLock()   # required by logger_utils.UIHandler
@@ -74,6 +75,7 @@ class LiveTradingEngineV3:
 
         # ── Candle engine state ────────────────────────────────────────────────
         self.order_blocks: list = []                   # rebuilt on each boundary fetch
+        self.fvg_zones: list = []                      # Fair Value Gaps rebuilt on each boundary fetch
         self.processed_bar_times: set = set()          # closed bar timestamps already processed
         self._last_history_candles: list = []          # raw closed candles from last fetch
         self._last_scanned_candle_time: float = 0.0   # last boundary timestamp we processed
@@ -155,6 +157,7 @@ class LiveTradingEngineV3:
         self.avg_sl        = float(params.get('avg_sl', 20))
         self.enable_averaging = bool(params.get('enable_averaging', True))
         self.delta         = float(params.get('delta', 0.60))
+        self.simulation_mode = bool(params.get('simulation_mode', False))
 
         # Risk params
         self.max_loss_points        = int(params.get('max_loss_points', 30))
@@ -214,8 +217,8 @@ class LiveTradingEngineV3:
                     candles = [{"time": c[0], "open": c[1], "high": c[2], "low": c[3], "close": c[4]}
                                for c in res.get('candles', [])]
                     self._last_history_candles = candles
-                    self._compute_order_blocks(candles)
-                    self.log(f"📊 Bootstrapped {len(candles)} candles, {len(self.order_blocks)} OBs detected.")
+                    self._compute_order_blocks(candles)   # also calls _compute_fvgs internally
+                    self.log(f"📊 Bootstrapped {len(candles)} candles, {len(self.order_blocks)} OBs, {len(self.fvg_zones)} FVGs detected.")
                 else:
                     self.log(f"⚠️ History bootstrap failed: {res.get('message')}")
             except Exception as e:
@@ -271,6 +274,28 @@ class LiveTradingEngineV3:
             if is_strong:
                 obs.append({"time": c['time'], "high": c['high'], "low": c['low'], "type": ob_type})
         self.order_blocks = obs
+        # Always recompute FVGs alongside OBs so both are in sync
+        self._compute_fvgs(candles)
+
+    def _compute_fvgs(self, candles: list):
+        """
+        Detect Fair Value Gaps (3-candle price imbalance zones).
+        Bullish FVG : candle[i-1].low  > candle[i+1].high  → gap zone [c3.high, c1.low]
+        Bearish FVG : candle[i-1].high < candle[i+1].low   → gap zone [c1.high, c3.low]
+        Entry fires when price retraces into the gap (same touch logic as OBs).
+        """
+        fvgs = []
+        for i in range(1, len(candles) - 1):
+            c1 = candles[i - 1]
+            c2 = candles[i]      # middle candle — used for timestamp
+            c3 = candles[i + 1]
+            if c1['low'] > c3['high']:
+                # Bullish FVG — gap between c1 bottom and c3 top
+                fvgs.append({"time": c2['time'], "high": c1['low'], "low": c3['high'], "type": 'bullish'})
+            elif c1['high'] < c3['low']:
+                # Bearish FVG — gap between c1 top and c3 bottom
+                fvgs.append({"time": c2['time'], "high": c3['low'], "low": c1['high'], "type": 'bearish'})
+        self.fvg_zones = fvgs
 
     # ──────────────────────────────────────────────────────────────────────────
     # Cold-start position recovery
@@ -420,8 +445,8 @@ class LiveTradingEngineV3:
                 candles = [{"time": c[0], "open": c[1], "high": c[2], "low": c[3], "close": c[4]}
                            for c in res.get('candles', [])]
                 self._last_history_candles = candles
-                self._compute_order_blocks(candles)
-                self.log(f"📦 Candle update: {len(candles)} bars, {len(self.order_blocks)} OBs.")
+                self._compute_order_blocks(candles)   # also calls _compute_fvgs internally
+                self.log(f"📦 Candle update: {len(candles)} bars, {len(self.order_blocks)} OBs, {len(self.fvg_zones)} FVGs.")
                 return candles
         except Exception as e:
             self.log(f"⚠️ Candle update failed: {e}")
@@ -441,9 +466,13 @@ class LiveTradingEngineV3:
 
     def _process_bars(self, candles: list):
         """
-        Process a list of candles (closed or synthetic) through the backtest loop.
+        Process a list of candles (closed bars only) through the backtest loop.
         Closed bars are skipped if already in processed_bar_times.
-        Synthetic bars are always processed for position management.
+        Synthetic bars are skipped for position management — _check_ltp_management()
+        handles all intra-candle management every second using live LTP, so the
+        synthetic bar's ic_high/ic_low (which spans the full candle slot including
+        pre-averaging prices) cannot produce false exits.
+        Closed bar management remains as a safety net for API outage scenarios.
         """
         bar_secs = int(self.params.get('resolution', 5)) * 60
         m_open  = self._parse_time(self.params.get('start_time', '09:15'))
@@ -494,6 +523,8 @@ class LiveTradingEngineV3:
                     continue
 
                 found_entry = False
+
+                # ── OB scan ──────────────────────────────────────────────────
                 for ob in self.order_blocks:
                     if ob['time'] >= bar_time or (bar_time - ob['time']) > 50 * bar_secs:
                         continue
@@ -505,58 +536,114 @@ class LiveTradingEngineV3:
                         triggered, sig_type = True, 'bearish'
 
                     if triggered:
-                        entry_price = bar['close']   # EXACT same as backtest
+                        entry_price = bar['close']
+                        bar_label = datetime.fromtimestamp(bar_time).strftime('%H:%M')
+                        self.log(f"📍 [V3] {bar_label} — OB touch ({sig_type})")
                         self._on_entry_signal(bar, sig_type, entry_price)
                         found_entry = True
                         self.processed_bar_times.add(bar_time)
-                        break  # one trade at a time — skip to next bar after entry
+                        break
+
+                # ── FVG scan (only if OB didn't trigger) ─────────────────────
+                if not found_entry:
+                    for fvg in self.fvg_zones:
+                        if fvg['time'] >= bar_time or (bar_time - fvg['time']) > 50 * bar_secs:
+                            continue
+                        triggered = False
+                        sig_type = ""
+                        if fvg['type'] == 'bullish' and bar['low'] <= fvg['high'] and bar['high'] >= fvg['low']:
+                            triggered, sig_type = True, 'bullish'
+                        elif fvg['type'] == 'bearish' and bar['high'] >= fvg['low'] and bar['low'] <= fvg['high']:
+                            triggered, sig_type = True, 'bearish'
+
+                        if triggered:
+                            entry_price = bar['close']
+                            bar_label = datetime.fromtimestamp(bar_time).strftime('%H:%M')
+                            self.log(f"📍 [V3] {bar_label} — FVG touch ({sig_type})")
+                            self._on_entry_signal(bar, sig_type, entry_price)
+                            found_entry = True
+                            self.processed_bar_times.add(bar_time)
+                            break
 
                 if not found_entry:
                     self.processed_bar_times.add(bar_time)
                     bar_label = datetime.fromtimestamp(bar_time).strftime('%H:%M')
-                    self.log(f"🔍 [V3] {bar_label} — scanned, no OB touch")
+                    self.log(f"🔍 [V3] {bar_label} — scanned, no OB/FVG touch")
 
             else:
-                # ── POSITION MANAGEMENT — identical to backtest lines 250–296 ─
+                # ── POSITION MANAGEMENT — closed bars only (safety net) ────────
+                # Synthetic bars are skipped: _check_ltp_management() already
+                # handles averaging/target/SL every second from live LTP. Using
+                # the synthetic bar here would produce false exits because ic_high/
+                # ic_low spans the full candle slot (including pre-averaging prices).
+                if is_synthetic:
+                    continue
+
                 trade = self.current_trade
                 high, low = bar['high'], bar['low']
                 exit_price, outcome = None, None
 
                 if trade['type'] == 'bullish':
-                    # Averaging check
-                    if not trade['has_averaged'] and self.enable_averaging:
-                        ap = trade['entry'] - self.avg_trigger
-                        if low <= ap:
-                            trade['has_averaged']     = True
-                            trade['actual_avg_price'] = ap
-                            trade['sl']               = ap - self.avg_sl
-                            trade['target']           = trade['entry']
-                            self._on_average_signal(bar, trade)
-                    # Exit check (after potential averaging on same bar)
-                    if high >= trade['target']:
-                        exit_price = trade['target']
-                        outcome    = "WIN_AVG" if trade['has_averaged'] else "WIN"
-                    elif low <= trade['sl']:
-                        exit_price = trade['sl']
-                        outcome    = "LOSS_AVG" if trade['has_averaged'] else "LOSS"
+                    if not trade['has_averaged']:
+                        # Check original target/SL before averaging decision
+                        if high >= trade['target']:
+                            exit_price = trade['target']
+                            outcome    = "WIN"
+                        elif low <= trade['sl']:
+                            exit_price = trade['sl']
+                            outcome    = "LOSS"
+                        elif self.enable_averaging:
+                            ap = trade['entry'] - self.avg_trigger
+                            if low <= ap:
+                                trade['has_averaged']     = True
+                                trade['actual_avg_price'] = ap
+                                trade['sl']               = ap - self.avg_sl
+                                trade['target']           = trade['entry']
+                                self._on_average_signal(bar, trade)
+                                if high >= trade['target']:
+                                    exit_price = trade['target']
+                                    outcome    = "WIN_AVG"
+                                elif low <= trade['sl']:
+                                    exit_price = trade['sl']
+                                    outcome    = "LOSS_AVG"
+                    else:
+                        if high >= trade['target']:
+                            exit_price = trade['target']
+                            outcome    = "WIN_AVG"
+                        elif low <= trade['sl']:
+                            exit_price = trade['sl']
+                            outcome    = "LOSS_AVG"
 
                 else:  # bearish
-                    # Averaging check
-                    if not trade['has_averaged'] and self.enable_averaging:
-                        ap = trade['entry'] + self.avg_trigger
-                        if high >= ap:
-                            trade['has_averaged']     = True
-                            trade['actual_avg_price'] = ap
-                            trade['sl']               = ap + self.avg_sl
-                            trade['target']           = trade['entry']
-                            self._on_average_signal(bar, trade)
-                    # Exit check
-                    if low <= trade['target']:
-                        exit_price = trade['target']
-                        outcome    = "WIN_AVG" if trade['has_averaged'] else "WIN"
-                    elif high >= trade['sl']:
-                        exit_price = trade['sl']
-                        outcome    = "LOSS_AVG" if trade['has_averaged'] else "LOSS"
+                    if not trade['has_averaged']:
+                        # Check original target/SL before averaging decision
+                        if low <= trade['target']:
+                            exit_price = trade['target']
+                            outcome    = "WIN"
+                        elif high >= trade['sl']:
+                            exit_price = trade['sl']
+                            outcome    = "LOSS"
+                        elif self.enable_averaging:
+                            ap = trade['entry'] + self.avg_trigger
+                            if high >= ap:
+                                trade['has_averaged']     = True
+                                trade['actual_avg_price'] = ap
+                                trade['sl']               = ap + self.avg_sl
+                                trade['target']           = trade['entry']
+                                self._on_average_signal(bar, trade)
+                                if low <= trade['target']:
+                                    exit_price = trade['target']
+                                    outcome    = "WIN_AVG"
+                                elif high >= trade['sl']:
+                                    exit_price = trade['sl']
+                                    outcome    = "LOSS_AVG"
+                    else:
+                        if low <= trade['target']:
+                            exit_price = trade['target']
+                            outcome    = "WIN_AVG"
+                        elif high >= trade['sl']:
+                            exit_price = trade['sl']
+                            outcome    = "LOSS_AVG"
 
                 if outcome:
                     self._on_exit_signal(bar, trade, exit_price, outcome)
@@ -688,7 +775,13 @@ class LiveTradingEngineV3:
                                                target_symbol=trade['option_symbol'],
                                                qty=trade.get('quantity', self.params.get('quantity', 65)))
             if not sell_result.get('success'):
-                self.log(f"🚨 [V3] SELL FAILED for {trade['option_symbol']} — manual close required!", level="ERROR")
+                self.log(f"🚨 [V3] SELL FAILED for {trade['option_symbol']} — keeping trade open, manual close required!", level="ERROR")
+                self.status_message = f"🚨 SELL FAILED — manual close required for {trade['option_symbol']}"
+                # Revert trade state — do NOT clear current_trade since position is still open
+                trade['outcome'] = "ACTIVE"
+                trade.pop('exit_price', None)
+                trade.pop('exit_time', None)
+                return
 
         # Update P&L
         qty    = trade.get('quantity', self.params.get('quantity', 65))
@@ -861,13 +954,30 @@ class LiveTradingEngineV3:
                     self.log(f"📤 [V3] Closing {pos.get('symbol')} ({qty}) — {reason}")
                     self._place_order_v3(side, side_action=-1, target_symbol=pos.get('symbol'), qty=qty)
 
-        # Clear current trade
+        # Record and clear current trade
         if self.current_trade:
-            self.current_trade['outcome'] = reason
+            trade = self.current_trade
+            trade['outcome']    = reason
+            trade['exit_time']  = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            trade['exit_price'] = self.live_spot_price or trade.get('entry', 0)
+            # Estimate points from spot (best available at forced-close time)
+            entry = trade.get('entry', 0)
+            exit_p = trade['exit_price']
+            if trade['has_averaged']:
+                pts = ((exit_p - entry) + (exit_p - trade['actual_avg_price'])) \
+                      if trade['type'] == 'bullish' \
+                      else ((entry - exit_p) + (trade['actual_avg_price'] - exit_p))
+            else:
+                pts = (exit_p - entry) if trade['type'] == 'bullish' else (entry - exit_p)
+            trade['points']  = round(pts * self.delta, 2)
+            trade['cash_pl'] = round(trade['points'] * trade.get('quantity', self.params.get('quantity', 65)), 2)
+            self.daily_realized_pnl += trade['cash_pl']
             for i, h in enumerate(self.signal_history):
-                if h.get('entry_time') == self.current_trade.get('entry_time'):
-                    self.signal_history[i] = self.current_trade.copy()
+                if h.get('entry_time') == trade.get('entry_time'):
+                    self.signal_history[i] = trade.copy()
                     break
+            self._journal_trade(trade)
+            self._send_alert(trade, "EXIT")
         self.current_trade  = None
         self.current_signal = None
 
@@ -917,10 +1027,10 @@ class LiveTradingEngineV3:
     def _check_trade_duration(self):
         if not self.is_live or not self.current_trade:
             return
+        sig_type = self.current_trade.get('type', '').lower()
         if not self.simulation_mode:
             if not self.live_positions:
                 return
-            sig_type = self.current_trade.get('type', '').lower()
             opt_type = 'CE' if sig_type == 'bullish' else 'PE'
             active = sum(1 for p in self.live_positions if str(p.get('symbol', '')).endswith(opt_type))
             if active == 0:
@@ -928,19 +1038,19 @@ class LiveTradingEngineV3:
         entry_time_str = self.current_trade.get('entry_time')
         if not entry_time_str:
             return
-        signal_key = f"{entry_time_str}_{sig_type}"
-        if signal_key in self.duration_alerts_sent:
-            return
         try:
             entry_dt = datetime.strptime(entry_time_str, "%Y-%m-%d %H:%M:%S")
             duration_mins = (datetime.now() - entry_dt).total_seconds() / 60
             if duration_mins >= 15:
-                if self.simulation_mode:
-                    self.log(f"⏰ [SIM] Trade open > 15 mins ({round(duration_mins)} min) — duration alert skipped in simulation.")
-                else:
-                    email_utils.send_duration_alert(self.current_trade, round(duration_mins))
-                    self.log(f"⏰ [V3] Trade open > 15 mins — alert sent.")
-                self.duration_alerts_sent.add(signal_key)
+                interval_bucket = int(duration_mins // 15)
+                signal_key = f"{entry_time_str}_{sig_type}_{interval_bucket}"
+                if signal_key not in self.duration_alerts_sent:
+                    if self.simulation_mode:
+                        self.log(f"⏰ [SIM] Trade open {round(duration_mins)} min — duration alert skipped in simulation.")
+                    else:
+                        email_utils.send_duration_alert(self.current_trade, round(duration_mins))
+                        self.log(f"⏰ [V3] Trade open {round(duration_mins)} min — alert sent.")
+                    self.duration_alerts_sent.add(signal_key)
         except Exception as e:
             self.log(f"⚠️ [V3] Duration check error: {e}")
 
@@ -985,8 +1095,35 @@ class LiveTradingEngineV3:
 
     def _handle_eod(self):
         self.log(f"🕒 [V3] Market end time reached — stopping session.")
+        if self.current_trade:
+            self.log(f"🕒 [V3] EOD: open trade detected — auto-closing position.")
+            self._close_all_positions('EOD_EXIT')
+        self._send_eod_summary()
         self.stop_session(f"Trading day over ({self.params.get('end_time', '14:30')}). Scanning stopped automatically.")
         self.is_day_done = True
+
+    def _send_eod_summary(self):
+        try:
+            closed = [t for t in self.signal_history if t.get('outcome') not in ('ACTIVE', 'ACTIVE_AVG')]
+            wins   = sum(1 for t in closed if 'WIN'  in t.get('outcome', ''))
+            losses = sum(1 for t in closed if 'LOSS' in t.get('outcome', ''))
+            total_pts = sum(t.get('points', 0) or 0 for t in closed)
+            total_trades = len(closed)
+            win_rate = round(wins / total_trades * 100, 1) if total_trades else 0.0
+            summary = {
+                "cash_pl":      round(self.daily_realized_pnl, 2),
+                "total_trades": total_trades,
+                "wins":         wins,
+                "losses":       losses,
+                "win_rate":     win_rate,
+                "total_points": round(total_pts, 2),
+                "trades":       list(reversed(closed)),   # chronological order
+            }
+            sim_tag = "[SIM] " if self.simulation_mode else ""
+            self.log(f"📧 {sim_tag}Sending EOD summary email — {total_trades} trades, ₹{summary['cash_pl']}")
+            email_utils.send_eod_email(summary)
+        except Exception as e:
+            self.log(f"⚠️ [V3] EOD email error: {e}")
 
     # ──────────────────────────────────────────────────────────────────────────
     # Force exit (manual close from UI)
@@ -1096,6 +1233,100 @@ class LiveTradingEngineV3:
         return status
 
     # ──────────────────────────────────────────────────────────────────────────
+    # Direct LTP exit — fires on every pulse refresh
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _check_ltp_management(self) -> bool:
+        """
+        Full trade lifecycle driven by live LTP — called every second via pulse.
+        Handles averaging trigger, target exit, and SL exit all against the current
+        spot price so no event waits for a candle close.
+
+        Logic mirrors the bar-by-bar management in _process_bars but uses LTP as
+        the single price point (high = low = ltp).  Ordering rule (same as bar fix):
+          original target/SL checked BEFORE averaging trigger, so a bar that hits
+          both levels exits at the original level, not the post-averaging one.
+
+        Returns True if a trade exit was triggered.
+        """
+        trade = self.current_trade
+        if not trade:
+            return False
+        ltp = self.live_spot_price
+        if ltp <= 0:
+            return False
+
+        exit_price, outcome = None, None
+        bar = {"time": int(time.time()), "open": ltp, "high": ltp, "low": ltp,
+               "close": ltp, "is_synthetic": True}
+
+        if trade['type'] == 'bullish':
+            if not trade['has_averaged']:
+                # Original target/SL first
+                if ltp >= trade['target']:
+                    exit_price, outcome = trade['target'], "WIN"
+                elif ltp <= trade['sl']:
+                    exit_price, outcome = trade['sl'], "LOSS"
+                elif self.enable_averaging and ltp <= (trade['entry'] - self.avg_trigger):
+                    # Averaging trigger hit — update levels then check exit at same LTP
+                    ap = trade['entry'] - self.avg_trigger
+                    trade['has_averaged']     = True
+                    trade['actual_avg_price'] = ap
+                    trade['sl']               = ap - self.avg_sl
+                    trade['target']           = trade['entry']
+                    self._on_average_signal(bar, trade)
+                    if trade['has_averaged']:           # averaging order succeeded
+                        if ltp >= trade['target']:
+                            exit_price, outcome = trade['target'], "WIN_AVG"
+                        elif ltp <= trade['sl']:
+                            exit_price, outcome = trade['sl'], "LOSS_AVG"
+            else:
+                if ltp >= trade['target']:
+                    exit_price, outcome = trade['target'], "WIN_AVG"
+                elif ltp <= trade['sl']:
+                    exit_price, outcome = trade['sl'], "LOSS_AVG"
+
+        else:  # bearish
+            if not trade['has_averaged']:
+                # Original target/SL first
+                if ltp <= trade['target']:
+                    exit_price, outcome = trade['target'], "WIN"
+                elif ltp >= trade['sl']:
+                    exit_price, outcome = trade['sl'], "LOSS"
+                elif self.enable_averaging and ltp >= (trade['entry'] + self.avg_trigger):
+                    # Averaging trigger hit
+                    ap = trade['entry'] + self.avg_trigger
+                    trade['has_averaged']     = True
+                    trade['actual_avg_price'] = ap
+                    trade['sl']               = ap + self.avg_sl
+                    trade['target']           = trade['entry']
+                    self._on_average_signal(bar, trade)
+                    if trade['has_averaged']:           # averaging order succeeded
+                        if ltp <= trade['target']:
+                            exit_price, outcome = trade['target'], "WIN_AVG"
+                        elif ltp >= trade['sl']:
+                            exit_price, outcome = trade['sl'], "LOSS_AVG"
+            else:
+                if ltp <= trade['target']:
+                    exit_price, outcome = trade['target'], "WIN_AVG"
+                elif ltp >= trade['sl']:
+                    exit_price, outcome = trade['sl'], "LOSS_AVG"
+
+        if not outcome:
+            return False
+
+        self.log(f"💹 [V3] LTP mgmt: {outcome} | LTP={ltp} | exit={exit_price} | "
+                 f"target={trade['target']} | sl={trade['sl']}")
+        self._on_exit_signal(bar, trade, exit_price, outcome)
+        # Only clear if _on_exit_signal didn't revert (e.g. live SELL failed)
+        if trade.get('outcome') not in ("ACTIVE", "ACTIVE_AVG"):
+            self.current_trade  = None
+            self.current_signal = None
+            self._check_daily_halt()
+            return True
+        return False
+
+    # ──────────────────────────────────────────────────────────────────────────
     # Pulse — called by UI every 5 seconds
     # ──────────────────────────────────────────────────────────────────────────
 
@@ -1103,11 +1334,20 @@ class LiveTradingEngineV3:
         if not self.is_live or self.is_daily_halted or self.is_day_done:
             return {"success": False, "message": "Engine not active"}
 
+        # Non-blocking lock — if a pulse is already running (e.g. slow SMTP)
+        # skip this one rather than letting two threads race on current_trade.
+        if not self._pulse_lock.acquire(blocking=False):
+            return {"success": True, "skipped": True, "message": "Pulse already in progress"}
+
         target_symbol = self.params.get('symbol', 'NSE:NIFTY50-INDEX')
 
         try:
             # 1. Update LTP + intra-candle extremes
             self._poll_market_data(target_symbol)
+
+            # 1.5 LTP-driven trade management — averaging + target/SL on every pulse
+            if self.current_trade and self.live_spot_price > 0:
+                self._check_ltp_management()
 
             # 2. Daily reset check
             self._check_daily_reset()
@@ -1129,28 +1369,18 @@ class LiveTradingEngineV3:
             is_settled      = (current_ts % res_secs) >= 10  # 10s settle time for Fyers API
 
             if is_new_boundary and is_settled:
-                # Boundary: fetch fresh candles, recompute OBs, process all new closed bars
+                # Boundary: fetch fresh candles, recompute OBs, scan for new entries.
+                # Position management (averaging/target/SL) is handled every second by
+                # _check_ltp_management — closed bars here act only as a safety net.
                 self.log(f"📶 [V3] Candle boundary: {datetime.fromtimestamp(last_boundary).strftime('%H:%M')} — fetching history...")
                 self.is_scanning = True
                 try:
                     closed_candles = self._update_candles_and_obs()
                     self._last_scanned_candle_time = last_boundary
-                    synthetic = self._build_synthetic_bar()
-                    all_bars  = closed_candles + ([synthetic] if synthetic else [])
-                    self._process_bars(all_bars)
+                    self._process_bars(closed_candles)
                 finally:
                     self.is_scanning = False
                     self.last_update_time = datetime.now().strftime("%I:%M:%S %p")
-
-            elif self._last_history_candles:
-                # Intra-candle: only run position management on synthetic bar
-                synthetic = self._build_synthetic_bar()
-                if synthetic and self.current_trade:
-                    self.is_scanning = True
-                    try:
-                        self._process_bars([synthetic])
-                    finally:
-                        self.is_scanning = False
 
             status = self.get_status()
             return {"success": True, "timestamp": time.time(), "status": status}
@@ -1158,6 +1388,9 @@ class LiveTradingEngineV3:
         except Exception as e:
             self.log(f"⚠️ [V3] Pulse error: {e}")
             return {"success": False, "error": str(e)}
+
+        finally:
+            self._pulse_lock.release()
 
 
 # ──────────────────────────────────────────────────────────────────────────────

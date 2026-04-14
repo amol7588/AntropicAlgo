@@ -86,6 +86,8 @@ export class LiveTerminalComponent implements OnInit, OnDestroy {
         // ── Scanning Behaviour ────────────────────────────
         halt_scanning_when_open: true,
         min_hold_secs: 0,
+        // ── Mode ──────────────────────────────────────────
+        simulation_mode: false,
     };
 
     // ── Polling ────────────────────────────────────────────────────────────────

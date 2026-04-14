@@ -86,20 +86,25 @@ async def send_startup_notification_task():
 
 async def system_check_loop():
     """
-    Background task to send system check email every 15 minutes
+    Background task to send system check email every 15 minutes.
+    Reports the status of whichever engine is currently live (V3 → V2 → V1 priority).
     """
     logger.info("⏳ System check loop started. Waiting 60s for initial systems to settle...")
     await asyncio.sleep(60) # Wait for initial systems to settle
     while True:
         try:
-            # Import here to avoid circular dependencies if any, 
-            # though they are already global in main.py
-            status = live_engine.get_status()
+            # Pick the active engine — V3 takes priority, fall back to V2, then V1
+            if live_engine_v3.is_live:
+                status = live_engine_v3.get_status()
+            elif live_engine_v2.is_live:
+                status = live_engine_v2.get_status()
+            else:
+                status = live_engine.get_status()
             email_utils.send_system_check_email(system_status=status)
             logger.info("✅ 15-minute system check email sent.")
         except Exception as e:
             logger.error(f"❌ Failed to send system check email: {e}")
-        
+
         await asyncio.sleep(15 * 60) # 15 minutes
 
 @app.get("/api/health")
@@ -3117,10 +3122,11 @@ def update_live_config_v3(req: UpdateConfigRequest):
     live_engine_v3.avg_trigger = float(live_engine_v3.params.get('avg_trigger', 20))
     live_engine_v3.avg_sl      = float(live_engine_v3.params.get('avg_sl', 20))
     live_engine_v3.enable_averaging = bool(live_engine_v3.params.get('enable_averaging', True))
+    live_engine_v3.simulation_mode  = bool(live_engine_v3.params.get('simulation_mode', False))
     qty = live_engine_v3.params.get('quantity', 65)
     live_engine_v3.max_daily_loss_amount = (qty * live_engine_v3.max_loss_points) * live_engine_v3.max_trade_limit
     live_engine_v3.log(f"🔧 [V3] Config updated — Target:{live_engine_v3.target} | SL:{live_engine_v3.stop_loss} | "
-                       f"MaxLoss:{live_engine_v3.max_loss_points}pts")
+                       f"MaxLoss:{live_engine_v3.max_loss_points}pts | Sim:{live_engine_v3.simulation_mode}")
     return {"success": True, "applied": list(safe_params.keys())}
 
 

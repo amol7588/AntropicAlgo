@@ -292,6 +292,24 @@
         </div>
       </div>
 
+      <!-- Mode -->
+      <div class="settings-section-title">Mode</div>
+      <div class="settings-row">
+        <div class="form-group form-group--toggle">
+          <label class="sim-mode-label">
+            Simulation Mode
+            <span class="sim-mode-hint">No real orders — safe for testing</span>
+          </label>
+          <label class="toggle toggle--sim" [class.toggle--sim-on]="params.simulation_mode">
+            <input type="checkbox" [(ngModel)]="params.simulation_mode" (ngModelChange)="onConfigChange()" [disabled]="isLive" />
+            <span class="toggle__slider"></span>
+          </label>
+        </div>
+      </div>
+      @if (isLive) {
+      <div class="sim-mode-live-hint">Stop the session to change simulation mode.</div>
+      }
+
     </div>
   </aside>
   }

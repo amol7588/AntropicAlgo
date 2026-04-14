@@ -47,6 +47,8 @@ export interface StartSessionPayload {
     // ── Scanning Behaviour ────────────────────────────
     halt_scanning_when_open: boolean;
     min_hold_secs?: number;
+    // ── Mode ──────────────────────────────────────────
+    simulation_mode?: boolean;
 }
 
 export interface AdvancedBacktestPayload {
