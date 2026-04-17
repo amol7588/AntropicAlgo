@@ -66,7 +66,7 @@ export class LiveTerminalComponent implements OnInit, OnDestroy {
         resolution: '5',
         quantity: 65,
         delta: 0.60,
-        target: 20,
+        target: 30,
         stop_loss: 40,
         avg_trigger: 20,
         strike_offset: 100,
@@ -74,6 +74,7 @@ export class LiveTerminalComponent implements OnInit, OnDestroy {
         end_time: '14:30',
         enable_averaging: true,
         signal_buffer_mins: 10,
+        post_trade_cooldown_mins: 10,
         // ── Order Execution ───────────────────────────────
         expiry: undefined,
         orderType: 'MARKET',

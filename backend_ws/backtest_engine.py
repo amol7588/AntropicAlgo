@@ -27,6 +27,7 @@ class BacktestTradingEngine:
         self.enable_daily_max_loss = bool(params.get('enable_daily_max_loss', True))
         self.delta = float(params.get('delta', 0.60))
         self.halt_scanning_when_open = bool(params.get('halt_scanning_when_open', True))  # Match live terminal default
+        self.signal_buffer_mins = int(params.get('signal_buffer_mins', 10))
 
         # Internal State
         self.daily_realized_pnl = 0.0
@@ -74,7 +75,7 @@ class BacktestTradingEngine:
                         has_averaged, actual_avg_price = True, avg_price
                         avg_time = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
                         sl = avg_price - self.avg_sl
-                        target = entry_price
+                        target = (entry_price + avg_price) / 2 + self.target
                         if f['low'] <= sl:
                             outcome, end_idx = "LOSS_AVG", k
                             profit_pts = (sl - entry_price) + (sl - actual_avg_price); break
@@ -92,7 +93,7 @@ class BacktestTradingEngine:
                         has_averaged, actual_avg_price = True, avg_price
                         avg_time = datetime.fromtimestamp(f['time']).strftime("%Y-%m-%d %H:%M:%S")
                         sl = avg_price + self.avg_sl
-                        target = entry_price
+                        target = (entry_price + avg_price) / 2 - self.target
                         if f['high'] >= sl:
                             outcome, end_idx = "LOSS_AVG", k
                             profit_pts = (entry_price - sl) + (actual_avg_price - sl); break
@@ -209,6 +210,7 @@ class BacktestTradingEngine:
             # ── HALT ON: bar-by-bar, one trade at a time ─────────────────────────
             current_day = None
             current_trade = None
+            used_zone_times: set = set()
             i = 20
 
             while i < len(historical_candles):
@@ -219,6 +221,7 @@ class BacktestTradingEngine:
 
                 if current_day != date_str:
                     current_day = date_str
+                    used_zone_times = set()
                     self.daily_realized_pnl = 0.0
                     self.trades_today = 0
                     self.is_daily_halted = False
@@ -232,8 +235,13 @@ class BacktestTradingEngine:
                     # Scan for new signal — OB first, then FVG fallback
                     found_entry = False
                     sig_type = None
+                    triggered_zone_time = None
                     for ob in order_blocks:
                         if ob['time'] >= current['time'] or (current['time'] - ob['time']) > 50 * bar_secs:
+                            continue
+                        if (current['time'] - ob['time']) < self.signal_buffer_mins * 60:
+                            continue
+                        if ob['time'] in used_zone_times:
                             continue
                         triggered = False
                         if ob['type'] == 'bullish' and current['low'] <= ob['high'] and current['high'] >= ob['low']:
@@ -242,10 +250,15 @@ class BacktestTradingEngine:
                             triggered, sig_type = True, 'bearish'
                         if triggered:
                             found_entry = True
+                            triggered_zone_time = ob['time']
                             break
                     if not found_entry:
                         for fvg in fvg_zones:
                             if fvg['time'] >= current['time'] or (current['time'] - fvg['time']) > 50 * bar_secs:
+                                continue
+                            if (current['time'] - fvg['time']) < self.signal_buffer_mins * 60:
+                                continue
+                            if fvg['time'] in used_zone_times:
                                 continue
                             triggered = False
                             if fvg['type'] == 'bullish' and current['low'] <= fvg['high'] and current['high'] >= fvg['low']:
@@ -254,8 +267,10 @@ class BacktestTradingEngine:
                                 triggered, sig_type = True, 'bearish'
                             if triggered:
                                 found_entry = True
+                                triggered_zone_time = fvg['time']
                                 break
                     if found_entry:
+                        used_zone_times.add(triggered_zone_time)
                         entry_price = current['close']
                         current_trade = {
                             "entry_time": dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -284,8 +299,10 @@ class BacktestTradingEngine:
                         elif self.enable_averaging:
                             ap = trade['entry'] - self.avg_trigger
                             if low <= ap:
+                                avg_entry = (trade['entry'] + ap) / 2
                                 trade['has_averaged'], trade['actual_avg_price'] = True, ap
-                                trade['sl'], trade['target'] = ap - self.avg_sl, trade['entry']
+                                trade['sl'] = ap - self.avg_sl
+                                trade['target'] = avg_entry + self.target
                                 if high >= trade['target']:
                                     exit_price, outcome = trade['target'], "WIN_AVG"
                                 elif low <= trade['sl']:
@@ -305,8 +322,10 @@ class BacktestTradingEngine:
                         elif self.enable_averaging:
                             ap = trade['entry'] + self.avg_trigger
                             if high >= ap:
+                                avg_entry = (trade['entry'] + ap) / 2
                                 trade['has_averaged'], trade['actual_avg_price'] = True, ap
-                                trade['sl'], trade['target'] = ap + self.avg_sl, trade['entry']
+                                trade['sl'] = ap + self.avg_sl
+                                trade['target'] = avg_entry - self.target
                                 if low <= trade['target']:
                                     exit_price, outcome = trade['target'], "WIN_AVG"
                                 elif high >= trade['sl']:
@@ -387,6 +406,8 @@ class BacktestTradingEngine:
                 for ob in order_blocks:
                     if ob['time'] >= current['time'] or (current['time'] - ob['time']) > 50 * bar_secs:
                         continue
+                    if (current['time'] - ob['time']) < self.signal_buffer_mins * 60:
+                        continue
 
                     triggered = False
                     if ob['type'] == 'bullish' and current['low'] <= ob['high'] and current['high'] >= ob['low']:
@@ -422,6 +443,8 @@ class BacktestTradingEngine:
                 if not trade_found and not self.is_daily_halted:
                     for fvg in fvg_zones:
                         if fvg['time'] >= current['time'] or (current['time'] - fvg['time']) > 50 * bar_secs:
+                            continue
+                        if (current['time'] - fvg['time']) < self.signal_buffer_mins * 60:
                             continue
 
                         triggered = False

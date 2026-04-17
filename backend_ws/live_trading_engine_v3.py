@@ -103,11 +103,19 @@ class LiveTradingEngineV3:
         self.enable_per_trade_max_loss: bool = True
         self.enable_daily_max_loss: bool = True
         self.enable_averaging: bool = True
-        self.target: float = 20.0
+        self.target: float = 30.0
         self.stop_loss: float = 40.0
         self.avg_trigger: float = 20.0
         self.avg_sl: float = 20.0
         self.delta: float = 0.60
+        self.post_trade_cooldown_mins: int = 10
+        self._post_trade_halt_until: float = 0.0
+
+        # ── Zone consumption — one-touch-per-zone-per-day ─────────────────────
+        # OBs/FVGs are rebuilt from scratch on every candle boundary, so we track
+        # consumed zone timestamps in a persistent set rather than relying on a
+        # "used" flag on the zone dict (which gets discarded on each rebuild).
+        self._used_zone_times: set = set()
 
         # ── Risk trigger flags ─────────────────────────────────────────────────
         self.max_loss_triggered: bool = False
@@ -151,11 +159,12 @@ class LiveTradingEngineV3:
         self.status_message = "Live Terminal Active (V3) — Monitoring SMC signals..."
 
         # Strategy params
-        self.target        = float(params.get('target', 20))
+        self.target        = float(params.get('target', 30))
         self.stop_loss     = float(params.get('stop_loss', 40))
         self.avg_trigger   = float(params.get('avg_trigger', 20))
         self.avg_sl        = float(params.get('avg_sl', 20))
         self.enable_averaging = bool(params.get('enable_averaging', True))
+        self.post_trade_cooldown_mins = int(params.get('post_trade_cooldown_mins', 10))
         self.delta         = float(params.get('delta', 0.60))
         self.simulation_mode = bool(params.get('simulation_mode', False))
 
@@ -522,11 +531,21 @@ class LiveTradingEngineV3:
                 if is_synthetic:
                     continue
 
+                # Post-trade cooldown — block new entries until cooldown expires
+                if time.time() < self._post_trade_halt_until:
+                    remaining = int((self._post_trade_halt_until - time.time()) / 60) + 1
+                    bar_label = datetime.fromtimestamp(bar_time).strftime('%H:%M')
+                    self.log(f"⏳ [V3] {bar_label} — Post-trade cooldown active ({remaining}m left), skipping entry")
+                    self.processed_bar_times.add(bar_time)
+                    continue
+
                 found_entry = False
 
                 # ── OB scan ──────────────────────────────────────────────────
                 for ob in self.order_blocks:
                     if ob['time'] >= bar_time or (bar_time - ob['time']) > 50 * bar_secs:
+                        continue
+                    if ob['time'] in self._used_zone_times:
                         continue
                     triggered = False
                     sig_type = ""
@@ -539,6 +558,7 @@ class LiveTradingEngineV3:
                         entry_price = bar['close']
                         bar_label = datetime.fromtimestamp(bar_time).strftime('%H:%M')
                         self.log(f"📍 [V3] {bar_label} — OB touch ({sig_type})")
+                        self._used_zone_times.add(ob['time'])
                         self._on_entry_signal(bar, sig_type, entry_price)
                         found_entry = True
                         self.processed_bar_times.add(bar_time)
@@ -548,6 +568,8 @@ class LiveTradingEngineV3:
                 if not found_entry:
                     for fvg in self.fvg_zones:
                         if fvg['time'] >= bar_time or (bar_time - fvg['time']) > 50 * bar_secs:
+                            continue
+                        if fvg['time'] in self._used_zone_times:
                             continue
                         triggered = False
                         sig_type = ""
@@ -560,6 +582,7 @@ class LiveTradingEngineV3:
                             entry_price = bar['close']
                             bar_label = datetime.fromtimestamp(bar_time).strftime('%H:%M')
                             self.log(f"📍 [V3] {bar_label} — FVG touch ({sig_type})")
+                            self._used_zone_times.add(fvg['time'])
                             self._on_entry_signal(bar, sig_type, entry_price)
                             found_entry = True
                             self.processed_bar_times.add(bar_time)
@@ -595,10 +618,11 @@ class LiveTradingEngineV3:
                         elif self.enable_averaging:
                             ap = trade['entry'] - self.avg_trigger
                             if low <= ap:
+                                avg_entry = (trade['entry'] + ap) / 2
                                 trade['has_averaged']     = True
                                 trade['actual_avg_price'] = ap
                                 trade['sl']               = ap - self.avg_sl
-                                trade['target']           = trade['entry']
+                                trade['target']           = avg_entry + self.target
                                 self._on_average_signal(bar, trade)
                                 if high >= trade['target']:
                                     exit_price = trade['target']
@@ -626,10 +650,11 @@ class LiveTradingEngineV3:
                         elif self.enable_averaging:
                             ap = trade['entry'] + self.avg_trigger
                             if high >= ap:
+                                avg_entry = (trade['entry'] + ap) / 2
                                 trade['has_averaged']     = True
                                 trade['actual_avg_price'] = ap
                                 trade['sl']               = ap + self.avg_sl
-                                trade['target']           = trade['entry']
+                                trade['target']           = avg_entry - self.target
                                 self._on_average_signal(bar, trade)
                                 if low <= trade['target']:
                                     exit_price = trade['target']
@@ -799,6 +824,8 @@ class LiveTradingEngineV3:
         self._journal_trade(trade)
         self._send_alert(trade, "EXIT")
         self.max_loss_triggered = False  # reset guard for next trade
+        if self.post_trade_cooldown_mins > 0:
+            self._post_trade_halt_until = time.time() + self.post_trade_cooldown_mins * 60
 
     # ──────────────────────────────────────────────────────────────────────────
     # Order placement
@@ -1069,6 +1096,7 @@ class LiveTradingEngineV3:
             self.trades_today     = 0
             self.is_daily_halted  = False
             self.processed_bar_times.clear()  # allow new day's bars to be processed
+            self._used_zone_times.clear()     # all zones fresh for new day
             self.duration_alerts_sent.clear()
             self.log(f"🌅 [V3] New trading day: {today_str} — counters reset.")
 
@@ -1270,10 +1298,11 @@ class LiveTradingEngineV3:
                 elif self.enable_averaging and ltp <= (trade['entry'] - self.avg_trigger):
                     # Averaging trigger hit — update levels then check exit at same LTP
                     ap = trade['entry'] - self.avg_trigger
+                    avg_entry = (trade['entry'] + ap) / 2
                     trade['has_averaged']     = True
                     trade['actual_avg_price'] = ap
                     trade['sl']               = ap - self.avg_sl
-                    trade['target']           = trade['entry']
+                    trade['target']           = avg_entry + self.target
                     self._on_average_signal(bar, trade)
                     if trade['has_averaged']:           # averaging order succeeded
                         if ltp >= trade['target']:
@@ -1296,10 +1325,11 @@ class LiveTradingEngineV3:
                 elif self.enable_averaging and ltp >= (trade['entry'] + self.avg_trigger):
                     # Averaging trigger hit
                     ap = trade['entry'] + self.avg_trigger
+                    avg_entry = (trade['entry'] + ap) / 2
                     trade['has_averaged']     = True
                     trade['actual_avg_price'] = ap
                     trade['sl']               = ap + self.avg_sl
-                    trade['target']           = trade['entry']
+                    trade['target']           = avg_entry - self.target
                     self._on_average_signal(bar, trade)
                     if trade['has_averaged']:           # averaging order succeeded
                         if ltp <= trade['target']:

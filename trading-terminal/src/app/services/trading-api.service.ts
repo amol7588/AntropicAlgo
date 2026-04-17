@@ -47,6 +47,7 @@ export interface StartSessionPayload {
     // ── Scanning Behaviour ────────────────────────────
     halt_scanning_when_open: boolean;
     min_hold_secs?: number;
+    post_trade_cooldown_mins?: number;
     // ── Mode ──────────────────────────────────────────
     simulation_mode?: boolean;
 }
@@ -61,6 +62,7 @@ export interface AdvancedBacktestPayload {
     target: number;
     stop_loss: number;
     avg_trigger: number;
+    avg_sl?: number;
     strike_offset: number;
     enable_averaging: boolean;
     start_time: string;

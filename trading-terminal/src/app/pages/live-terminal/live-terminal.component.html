@@ -290,6 +290,10 @@
           <label>Min Hold Time (seconds)</label>
           <input type="number" [(ngModel)]="params.min_hold_secs" (ngModelChange)="onConfigChange()" min="0" max="300" />
         </div>
+        <div class="form-group">
+          <label>Post-Trade Cooldown (min)</label>
+          <input type="number" [(ngModel)]="params.post_trade_cooldown_mins" (ngModelChange)="onConfigChange()" min="0" max="60" />
+        </div>
       </div>
 
       <!-- Mode -->

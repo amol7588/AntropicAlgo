@@ -3123,6 +3123,7 @@ def update_live_config_v3(req: UpdateConfigRequest):
     live_engine_v3.avg_sl      = float(live_engine_v3.params.get('avg_sl', 20))
     live_engine_v3.enable_averaging = bool(live_engine_v3.params.get('enable_averaging', True))
     live_engine_v3.simulation_mode  = bool(live_engine_v3.params.get('simulation_mode', False))
+    live_engine_v3.post_trade_cooldown_mins = int(live_engine_v3.params.get('post_trade_cooldown_mins', 10))
     qty = live_engine_v3.params.get('quantity', 65)
     live_engine_v3.max_daily_loss_amount = (qty * live_engine_v3.max_loss_points) * live_engine_v3.max_trade_limit
     live_engine_v3.log(f"🔧 [V3] Config updated — Target:{live_engine_v3.target} | SL:{live_engine_v3.stop_loss} | "
